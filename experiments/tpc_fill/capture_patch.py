@@ -418,8 +418,14 @@ def sidecar_gate(LIVE, NEWLOG, filled16, OUTCSV, first_line=None, jumps=()):
     spans = []; allow = {}
     for a16, b16, hint, *al in filled16:
         cand = [c for c in L if c % 65536 == a16 % 65536] + [c for c in N if c % 65536 == a16 % 65536]
-        if not cand: fail('patched unit %d is in neither sidecar' % a16)
-        a = min(cand, key=lambda c: abs(c - hint)) if hint is not None else min(cand)
+        a = (min(cand, key=lambda c: abs(c - hint)) if hint is not None else min(cand)) if cand else None
+        # a span of units all allowed to arrive broken can be in neither sidecar's counters: a base partial the merge kept as
+        # the Shuttle sent it is a ShortShown row with no counter_extended on both sides (2026-11-30: region 1, base 925390,
+        # failed here with only the same 16 bits a wrap away). Its number is then the hint, which carries the same 16 bits.
+        if al and hint is not None and hint % 65536 == a16 % 65536 and (a is None or abs(a - hint) > 30000) and \
+                all((a16 + s) % 65536 in set(al[0]) for s in range((b16 - a16) % 65536 + 1)):
+            a = hint
+        if a is None: fail('patched unit %d is in neither sidecar' % a16)
         if hint is not None and abs(a - hint) > 30000: fail('patched unit %d is nowhere near where its fill is (%d)' % (a16, hint))
         b = a + ((b16 - a16) % 65536); spans.append((a, b))
         if al: allow.update({c: True for c in range(a, b + 1) if c % 65536 in set(al[0])})

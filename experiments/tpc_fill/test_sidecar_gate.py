@@ -40,4 +40,21 @@ assert gate(new, 'patched'), 'an earlier patch\'s sidecar must pass'
 assert not gate(lambda c: (new(c)[0] + 1, new(c)[1] + 1), 'off-by-one'), 'a stretch a line off from both conventions must fail'
 assert not gate(lambda c: (uncropped(c)[0] + (c == 2400), uncropped(c)[1]), 'one-value'), 'one value off must fail'
 assert not gate(lambda c: new(c) if c % 2 else uncropped(c), 'interleaved'), 'conventions mixed inside a stretch must fail'
+
+# a span of one unit allowed to arrive broken (a base partial kept as the Shuttle sent it): a ShortShown row with no
+# counter_extended in both sidecars. Its number is the hint; the same span not allowed broken still fails.
+def partial_gate(allowed, name):
+    d = tempfile.mkdtemp(); L, R, O = (os.path.join(d, x) for x in ('live.csv', 'new.csv', 'out.csv')); P = 1500
+    def rs():
+        out = rows(uncropped)
+        out[P].update(counter_extended='', frame_top_unit='', applied_d1='', applied_d2='', frame_d1='', frame_d2='', published=0, drop_reason='ShortShown')
+        return out
+    write(L, rs()); write(R, [dict(r, applied_d1=r['applied_d1'] - 2 if r['applied_d1'] != '' else '', applied_d2=r['applied_d2'] - 2 if r['applied_d2'] != '' else '',
+                                   frame_d1=r['frame_d1'] - 2 if r['frame_d1'] != '' else '', frame_d2=r['frame_d2'] - 2 if r['frame_d2'] != '' else '') for r in rs()])
+    try:
+        CP.sidecar_gate(L, R, [(P, P, P, [P] if allowed else [])], O, first_line='21,284'); return True
+    except CP.Failed as e:
+        print('%s: refused: %s' % (name, e)); return False
+assert partial_gate(True, 'kept partial'), 'a span of one allowed-broken unit with no counter in either sidecar must pass'
+assert not partial_gate(False, 'unallowed partial'), 'the same span not allowed broken must fail'
 print('sidecar gate: all tests passed')
