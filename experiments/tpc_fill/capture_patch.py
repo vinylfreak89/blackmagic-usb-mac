@@ -373,7 +373,23 @@ def glitch_bridge_of(gp):
 NOMINAL_FIRST = (23, 286)    # the 480-line aperture's nominal first lines; a render cropped at the measured first line places each
                              # field by the difference (applied_d / frame_d), where the live session, uncropped, logged 0
 
-def sidecar_gate(LIVE, NEWLOG, filled16, OUTCSV, first_line=None, jumps=()):
+def audio_spans(work, hint):
+    """[(first, last, hint)] of every audio gap the plan rebuilt (plan.json beside the planner's ranges), 16-bit, as the
+    patched capture numbers them: by its own range's run-ahead/behind from that glitch on, and by every earlier range's"""
+    try: P = json.load(open(os.path.join(work, 'plan.json')))
+    except (OSError, ValueError): return []
+    ents = sorted((e for es in P.values() for e in es if e.get('file_from') is not None), key=lambda e: e['file_from'])
+    out = []; cum = 0
+    for e in ents:
+        rep = e.get('rep') or {}; j = rep.get('counter_jump')
+        if e.get('filled'):
+            for c1, c2, *_ in rep.get('audio_gaps', []):
+                f = lambda c: (c - (j['ahead'] if j and (c - j['to']) % 65536 < 32768 else 0) - cum) % 65536
+                out.append((f(c1), f(c2), hint(e)))
+        if e.get('counter_shift'): cum += e['counter_shift']['counts']
+    return out
+
+def sidecar_gate(LIVE, NEWLOG, filled16, OUTCSV, first_line=None, jumps=(), audio16=()):
     """the rebuilt sidecar numbered as the live one, compared row by row; written to OUTCSV. filled16: [(first, last, hint)]
     or [(first, last, hint, allowed)], 16-bit counters of each patched span (as the patched capture numbers them) and an
     extended counter near it (a long capture's 16-bit counter wraps every 36.4 minutes, so the counter alone does not say
@@ -415,19 +431,28 @@ def sidecar_gate(LIVE, NEWLOG, filled16, OUTCSV, first_line=None, jumps=()):
     for r in new: r[ORD] = str(int(r[ORD]) + O)
     N = {int(r[CE]): r for r in new if r[CE]}
     # each patched span in extended counters: the live counter that the span's 16-bit counters name
+    LN = sorted(set(L) | set(N))
+    def locate(a16, b16, hint, what):
+        """the extended counter of 16-bit a16, a span through b16, near hint. Every unit of the span and three either side
+        are looked up, the match nearest the fill taken: a unit kept broken (the capture's own stall, the clip's) has no
+        counter row, and its 16-bit counter alone may match only another wrap's, 36.4 minutes away (2026-12-07: 38988)"""
+        cand = [c - d for d in range(-3, (b16 - a16) % 65536 + 4) for c in LN if c % 65536 == (a16 + d) % 65536]
+        if not cand: fail('%s %d-%d is in neither sidecar' % (what, a16, b16))
+        a = min(cand, key=lambda c: abs(c - hint)) if hint is not None else min(cand)
+        if hint is not None and abs(a - hint) > 30000: fail('%s %d is nowhere near where its fill is (%d)' % (what, a16, hint))
+        return a
     spans = []; allow = {}
     for a16, b16, hint, *al in filled16:
-        # the span is located by any of its units either sidecar numbers, nearest the fill: a unit kept broken (the capture's
-        # own stall, the clip's) has no counter row (2026-12-07: 38988, the first of 38988-38990, matched only another wrap's)
-        # (every unit of the span is looked up: the first may match only another wrap's counter, 36.4 minutes away)
-        cand = [c - d for d in range((b16 - a16) % 65536 + 1) for c in list(L) + list(N) if c % 65536 == (a16 + d) % 65536]
-        if not cand: fail('patched units %d-%d are in neither sidecar' % (a16, b16))
-        a = min(cand, key=lambda c: abs(c - hint)) if hint is not None else min(cand)
-        if hint is not None and abs(a - hint) > 30000: fail('patched unit %d is nowhere near where its fill is (%d)' % (a16, hint))
-        b = a + ((b16 - a16) % 65536); spans.append((a, b))
+        a = locate(a16, b16, hint, 'patched unit'); b = a + ((b16 - a16) % 65536); spans.append((a, b))
         if al: allow.update({c: True for c in range(a, b + 1) if c % 65536 in set(al[0])})
     GAP = set(); AFTER = set()
     for a, b in spans: GAP |= set(range(a - 6, b + 12)); AFTER |= set(range(a - 6, b + 310))   # the live engine reset at each hole
+    # the audio gaps a fill rebuilt from the clip (audio16: [(first, last, hint)], 16-bit, as the patched capture numbers
+    # them): their sound and its decision columns are the clip's (2026-12-07: a one-sample step at 2:13.4, 15 units before
+    # the first picture unit of its fill, no longer there), so their rows are compared no more than a picture span's
+    for a16, b16, hint in audio16:
+        a = locate(a16, b16, hint, 'rebuilt audio at unit'); b = a + ((b16 - a16) % 65536)
+        GAP |= set(range(a - 6, b + 12)); AFTER |= set(range(a - 6, b + 12))
     # each session's own history: the anchor vote carries over until its next confident frame, which can be thousands of units
     # away (an appended clip's live rows come from the donor's session); placement is still compared through frame_d/applied_d
     HIST = {'audio_residual_ticks', 'vote_anchor', 'vote_engine_anchor', 'vote_count', 'vote_winner_count', 'ordinal'}
@@ -849,7 +874,8 @@ def run(T, ats, joins_d, W, clips=None, placed=()):
     # a fill's units the clip had broken (put in as the Shuttle sent them) or not at all, as the patched capture numbers them
     for e in pl['entries']:
         if e.get('clip_broken') and e['name'] not in cb: cb[e['name']] = e['clip_broken']
-    sc_sha, spans = sidecar_gate(LIVE, NEWLOG, [(u[0], u[1], hint(e), cb.get(e['name'], [])) for e in pl['entries'] for u in e['units']], OUTCSV, FL, jumps)
+    sc_sha, spans = sidecar_gate(LIVE, NEWLOG, [(u[0], u[1], hint(e), cb.get(e['name'], [])) for e in pl['entries'] for u in e['units']], OUTCSV, FL, jumps,
+                                 audio_spans(work, hint))
     hd, tl = digests(juicefs_path(PATCH['tpc']), expect)          # verification: the stored file's ends, recorded for swap's check
     replaced = [p for pc in parts[1:] for p in pc]               # the later parts and their sidecars: removed by swap
     stats = {p: st(p) for pc in parts for p in pc}                 # as this run read them: swap deletes nothing that changed since
