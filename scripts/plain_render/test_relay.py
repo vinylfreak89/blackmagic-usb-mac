@@ -19,7 +19,9 @@ FR = 720 * 480 * 2; SLOT = 8008
 
 def run(times, units=(), lost=()):
     """times: [(counter, ticks)]; units: U lines (counter, format, kind, transport, host lost), each written after the V line
-    of the last frame before its counter, as the replay writes them; lost: the sidecar's lost counters.
+    of the last frame before its counter, as the replay writes them, or (..., after) right after the V line of frame `after`
+    (a no-signal unit's counter is its own numbering, so it says nothing about where the unit falls); lost: the sidecar's
+    lost counters.
     Returns (schedule, [frame id or 'fill' per slot])."""
     d = tempfile.mkdtemp(prefix='relay_test_')
     try:
@@ -30,8 +32,10 @@ def run(times, units=(), lost=()):
             f.write('kind,counter_or_ordinal,pts_num,pts_den,d1_or_frames,d2_or_flags,transport_or_resync,audio_pts_known_or_residual,audio_pts_num\n')
             for c, t in times:
                 for u in units:
-                    if u[0] < c and not any(u[0] < c2 < c for c2, _ in times): f.write('U,%d,%d,%d,%d,%d\n' % u)
+                    if len(u) == 5 and u[0] < c and not any(u[0] < c2 < c for c2, _ in times): f.write('U,%d,%d,%d,%d,%d\n' % u)
                 f.write('V,%d,%d,30000,0,0,0,1,%d\n' % (c, c * 1001, t))
+                for u in units:                     # (..., after): written right after the V line of frame counter `after`
+                    if len(u) == 6 and u[5] == c: f.write('U,%d,%d,%d,%d,%d\n' % u[:5])
         open(os.path.join(d, 'lost.txt'), 'w').write(''.join('%d\n' % c for c in lost)); open(os.path.join(d, 'replay.done'), 'w').close()
         r = subprocess.run([sys.executable, RELAY, fp, lp, os.path.join(d, 'lost.txt')], capture_output=True, timeout=120)
         assert r.returncode == 0, r.stderr.decode()
@@ -84,4 +88,14 @@ kept_fill('7 (16 slots, longer than LOCK_LOSS_MAX)', [(c, 0x0800, 1, 0, 0) for c
 kept_fill('8 (a hole)', lockloss[:2] + [(22, 0, 0, 1, 0)] + lockloss[3:])
 kept_fill('9 (the sidecar lists a lost unit)', lockloss, lost=[22])
 kept_fill('10 (a whole picture unit not shown)', lockloss[:2] + [(22, 0xe801, 0, 0, 0)] + lockloss[3:])
+# 11-12: a no-signal unit's counter is its own numbering (CLAUDE.md §6), so only its place in the log puts it in a gap.
+# 11: units 20 and 21 missing, a cut-off picture unit and a no-signal unit numbered 22, like the frame after the gap (three
+# stalls of 2026-11-22 twister_week_tuesday, 2:00/2:14/3:16, shown blue): the two slots hold the frame before.
+times11 = [(i, i * SLOT) for i in range(40) if i not in (20, 21)]
+sch, slots = run(times11, [(20, 0xe801, 0, 2, 0, 19), (22, 0x0800, 1, 0, 0, 19)])
+assert sch['held_lock_loss'] == 2 and sch['filled'] == 0 and slots[20:22] == [19, 19] and slots[22] == 22, (sch, slots[18:24])
+print('11 ok: a no-signal unit numbered like the frame after the gap is still in the gap: held')
+# 12: the same gap with only the cut-off unit in it, and a no-signal unit numbered 21 after the frame that ends the gap:
+# not in the gap, so the gap stays fill
+kept_fill('12 (a no-signal unit numbered inside the gap but after it in the log)', [(20, 0xe801, 0, 2, 0, 19), (21, 0x0800, 1, 0, 0, 22)], times=times11, n=2)
 print('relay: all tests passed')
