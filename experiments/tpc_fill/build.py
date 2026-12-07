@@ -1,6 +1,6 @@
 # Fill the device gaps in one saved stretch of the target's raw file from the donor capture.
 # Output: for each gap cluster, the file range to replace, its new bytes, and how many transfers were added per endpoint.
-import sys, os, json, numpy as np
+import sys, os, json, bisect, numpy as np
 import renum
 sys.path.insert(0, '.')
 from region import *
@@ -144,10 +144,20 @@ def build_cluster(S, vgs, ags, est_off, name, k_limit=1 << 60):
     # render covers as it covers a lost unit. Until 2026-12-07 one unit the clip lacked whole refused its whole cluster: two
     # passes of a weak tape stall at the same moments, and at 2:00, 2:14 and 3:16 of one the clip had 2 of 3, 2 of 3 and
     # 1 of 2 of the capture's lost units whole or repairable, and none was used.
+    # A broken unit is taken as the Shuttle sent it: every byte from its header to the next picture header numbered 1-3 on,
+    # whatever lies between (a stall's stale words and headers, a no-signal unit), so the replay's parser reads the same bytes
+    # in the same order and decides them as it did in the clip; the counters it skipped there stay skipped. Not taken where a
+    # host-loss or transfer-error record lies among those packets: bytes the host lost, joined around, would pass for the
+    # Shuttle's own (CLAUDE.md §8 property 1).
     DM = {}
+    lossk = sorted(k for k, r in enumerate(D.recs) if r[1] in (1, 2))
     for i, (o, c, fm, ok) in enumerate(D.marks):
-        if fm != 0xe801 or ok or c in DM or i + 1 >= len(D.marks): continue
-        DM[c] = (o, D.marks[i + 1][0])
+        if fm != 0xe801 or ok or c in DM: continue
+        nx = next(((o2, c2) for o2, c2, fm2, _ in D.marks[i + 1:] if fm2 == 0xe801 and 0 < (c2 - c) % 65536 <= 3), None)
+        if nx is None: continue
+        k0 = D.vpk[D.vrec_of(o)][1]; k1 = D.vpk[D.vrec_of(nx[0] - 1)][1]; j = bisect.bisect_left(lossk, k0)
+        if j < len(lossk) and lossk[j] <= k1: continue
+        DM[c] = (o, nx[0], (nx[1] - c) % 65536)
     def make_rows(c, row7, o=None):
         o = off_for(c) if o is None else o
         if PAIRING == 'same':
@@ -167,7 +177,8 @@ def build_cluster(S, vgs, ags, est_off, name, k_limit=1 << 60):
         if OFF_AFTER is not None and not past:
             # ahead or behind: a gap whose counters say more units than its sound (the Shuttle counted units the tape never had)
             # or fewer (2026-12-07: one counter step over 3202 samples, two units of picture and sound under one count)
-            cand = [g for g in vgs if by_sound(g) is not None and abs(g['n'] - by_sound(g)) > 0.5]
+            want = (OFF - OFF_AFTER + 32768) % 65536 - 32768        # the run the two offsets measure (negative: behind)
+            cand = [g for g in vgs if by_sound(g) is not None and round(g['n'] - by_sound(g)) == want != 0]
             assert len(cand) <= 1, ('FILL_OFF_AFTER: %d gaps whose counters run ahead of their sound, not one' % len(cand), [(g['c1'], g['c2'], by_sound(g)) for g in vgs])
             if cand: jump.update(c1=cand[0]['c1'], c2=cand[0]['c2'], g=cand[0])   # c2 decides which offset a counter takes; widening below may move both edges
         # widen each gap over neighbouring whole units that do not match what the donor shows at that moment (torn units)
@@ -231,22 +242,48 @@ def build_cluster(S, vgs, ags, est_off, name, k_limit=1 << 60):
         for i, (o, c, fm, ok) in enumerate(R.marks):
             if fm == 0xe801 and i + 1 < len(R.marks): T_OWN.setdefault(c, []).append((o, R.marks[i + 1][0]))
         def fill(g):
-            row7 = t_rows(g['c1'])[7]; o_g = OFF if g.get('jump') else None; units = []; whole = 0; prev_broken = False
+            row7 = t_rows(g['c1'])[7]; o_g = OFF if g.get('jump') else None; units = []; whole = 0; prev_broken = False; skip = 0
             for j in range(1, g['n'] + 1):
                 c = g['c1'] + j; o = off_for(c) if o_g is None else o_g; a = (c + o) % 65536
                 num = c % 65536 if g.get('jump') else new_c(c)              # the counter as the patched capture has it
                 own = [x for x in T_OWN.get(c % 65536, []) if g['s_from'] <= x[0] < g['s_to']]
+                if skip:                                                   # inside a clip span put in whole: the Shuttle skipped it
+                    skip -= 1; clip_absent.append(num); continue
+                if a in DM and (DM[a][2] - 1 > g['n'] - j or g.get('jump') and DM[a][2] > 1):
+                    return None, 'the clip\'s broken unit %d runs past the gap' % a     # its span would swallow a unit after the gap
                 if a in DU or PAIRING != 'same':
                     units.append(unit_bytes(c, make_rows(c, row7, o_g))); whole += 1; prev_broken = False
                 elif a in DM:
-                    u = bytearray(dv[DM[a][0]:DM[a][1]]); u[4:6] = (c % 65536).to_bytes(2, 'little'); units.append(bytes(u)); clip_broken.append(num); prev_broken = True
-                elif own and not g.get('jump'):
+                    # every picture header in the span moves into the capture's numbering, the inner ones too (a stall's stale
+                    # header): the parser weighs a marker by its counter's step from the run's, which must stay the clip's
+                    u = bytearray(dv[DM[a][0]:DM[a][1]])
+                    for mo, mc, mfm, _ in D.marks:
+                        if DM[a][0] <= mo < DM[a][1] and (mfm & 0xff00) == 0xe800:
+                            q = mo - DM[a][0]; u[q + 4:q + 6] = ((mc - a + c) % 65536).to_bytes(2, 'little')
+                    units.append(bytes(u)); clip_broken.append(num)
+                    prev_broken = True; skip = DM[a][2] - 1
+                elif g.get('jump'):
+                    # a run-ahead or run-behind glitch's units come from the clip, every one: the renumbering after it counts them
+                    raise ClipHasNothing('the clip has no unit %d of the counter glitch %d-%d' % (c % 65536, g['c1'], g['c2']))
+                elif own:
                     o0, o1 = own[0]; units.append(bytes(R.v[o0:o1])); capture_kept.append(num); prev_broken = o1 - o0 != UNIT
                 elif prev_broken: clip_absent.append(num)
-                else: raise ClipHasNothing('neither capture has unit %d, after a whole unit' % (c % 65536))
-            if not whole: raise ClipHasNothing('the clip has none of units %d-%d whole' % ((g['c1'] + 1) % 65536, (g['c1'] + g['n']) % 65536))
-            return units
-        fills = [fill(g) for g in vgs]
+                else: return None, 'neither capture has unit %d, after a whole unit' % (c % 65536)
+            if not whole: return None, 'the clip has none of units %d-%d whole' % ((g['c1'] + 1) % 65536, (g['c1'] + g['n']) % 65536)
+            return units, None
+        # each gap is filled or, where the clip has nothing for it, left as the capture has it (its own bytes, listed); the
+        # broken/absent/kept lists hold only the filled gaps' units. A cluster with no gap filled is left as it is.
+        fills = []; gaps_left = []
+        for g in vgs:
+            nb0, nc0, nk0 = len(clip_broken), len(clip_absent), len(capture_kept)
+            units, why = fill(g)
+            if units is None:
+                del clip_broken[nb0:], clip_absent[nc0:], capture_kept[nk0:]
+                units = [bytes(R.v[g['s_from']:g['s_to']])]; gaps_left.append((g['c1'], g['c2'], why)); g['left'] = True
+                S.log('  %s: gap %d-%d left as it is: %s' % (name, g['c1'], g['c2'], why))
+            fills.append(units)
+        if len(gaps_left) == len(vgs): raise ClipHasNothing('; '.join(w for _, _, w in gaps_left))
+        rep['video_gaps_left'] = gaps_left
         def assemble(q_last):
             so1 = win_stream(q_last); out = bytearray(); pos = so0
             for g, units in zip(vgs, fills):
@@ -268,7 +305,10 @@ def build_cluster(S, vgs, ags, est_off, name, k_limit=1 << 60):
                 if rem > 32 * P: continue
                 f = rem / 32 / P
                 if best is None or abs(f - F_LONG) < abs(best[1] - F_LONG): best = (k, f, P, rem)
-            if best and (abs(best[1] - F_LONG) <= 0.02 or q1 - q0 >= 700 or q1 + 1 not in S.vseqs[:-3] or R.tx[(0x83, q1 + 1)][1] >= k_limit): break
+            if best and abs(best[1] - F_LONG) <= 0.02: break
+            # at the limits the window stops, fitted or not: one that never fits fails below, by name, instead of running on
+            # into the next cluster or past the stretch (2026-12-07 review)
+            if q1 - q0 >= 700 or q1 + 1 not in S.vseqs[:-3] or R.tx[(0x83, q1 + 1)][1] >= k_limit: break
             q1 += 1; nb += S.vstats(q1)[1]; n_old += S.vstats(q1)[0]
         ns = assemble(q1); assert len(ns) == nb, (len(ns), nb)
         assert best, 'no whole number of video transfers fits'
@@ -281,7 +321,7 @@ def build_cluster(S, vgs, ags, est_off, name, k_limit=1 << 60):
         assert sum(sizes) == len(ns), (sum(sizes), len(ns))
         vnew = (ns, sizes); vwin = (q0, q1)
         rep.update(video_window=[q0, q1], video_added_transfers=kv, video_long_share=round(f, 4), video_odd_bytes=odd, video_bytes_added=len(ns) - (win_stream(q1) - so0),
-                   video_units_filled=[[(g['c1'] + 1) % 65536, (g['c1'] + g['n']) % 65536] if g.get('jump') else [new_c(g['c1'] + 1), new_c(g['c1'] + g['n'])] for g in vgs],
+                   video_units_filled=[[(g['c1'] + 1) % 65536, (g['c1'] + g['n']) % 65536] if g.get('jump') else [new_c(g['c1'] + 1), new_c(g['c1'] + g['n'])] for g in vgs if not g.get('left')],
                    clip_broken=sorted(clip_broken + clip_absent + capture_kept), clip_broken_kept=sorted(clip_broken), clip_absent=sorted(clip_absent),
                    capture_kept=sorted(capture_kept))
         if clip_broken or clip_absent or capture_kept:

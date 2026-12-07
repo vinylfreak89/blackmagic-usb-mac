@@ -4,17 +4,21 @@ from tpc import *
 class Region:
     def __init__(self, b, p0):
         self.b = b; self.p0 = p0; self.recs = walk(b, p0)
-        self.v = bytearray(); self.vpk = []; self.a = bytearray(); self.apk = []; self.blocks = []; self.ticks = []; self.meta = []
+        # the two streams are joined once from views of b: grown by appending, a 1 GB stream's reallocation briefly held two
+        # copies, and a 47 s stretch peaked at 3.0-3.3 GB or under 3 by the luck of the allocator (2026-12-07, plan.py's guard)
+        self.vpk = []; self.apk = []; self.blocks = []; self.ticks = []; self.meta = []
+        mv = memoryview(b); vparts = []; aparts = []; vlen = alen = 0; pay = None
         for k, (pos, t, ep, pi, seq, st, req, al) in enumerate(self.recs):
             if t == 0:
-                pay = b[pos - p0 + 24:pos - p0 + 24 + al]
-                if ep == 0x83: self.vpk.append((len(self.v), k)); self.v += pay
-                elif ep == 0x84: self.apk.append((len(self.a), k)); self.a += pay
+                pay = mv[pos - p0 + 24:pos - p0 + 24 + al]
+                if ep == 0x83: self.vpk.append((vlen, k)); vparts.append(pay); vlen += len(pay)
+                elif ep == 0x84: self.apk.append((alen, k)); aparts.append(pay); alen += len(pay)
                 if self.blocks and self.blocks[-1][0] == ep and self.blocks[-1][1] == seq: self.blocks[-1][3] = k
                 else: self.blocks.append([ep, seq, k, k])
             elif t in (1, 2, 3, 4):                          # host loss, transfer error, session note, tick: kept in place, not part of either stream
                 self.ticks.append((k, st))
                 if t in (1, 2): self.meta.append((pos, t, ep, pi, seq, st, req, al))
+        self.v = b''.join(vparts); self.a = b''.join(aparts); del vparts, aparts, pay; mv.release()
         # units: every marker candidate, and whether a marker follows one unit later
         self.marks = []; j = self.v.find(MARK)
         while j >= 0:
