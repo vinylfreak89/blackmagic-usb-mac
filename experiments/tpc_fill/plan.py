@@ -126,6 +126,8 @@ for g, grp in enumerate(groups):
             m = build_cluster(S, c['v'], c['a'], R.recs[c['last']][0], name, nxt)
             if mods: assert mods[-1]['file_to'] <= m['file_from'], 'windows of two clusters overlap'
             mods.append(m); jumped = jumped or BB.JUMP_DONE
+        except BB.ClipHasNothing as e:
+            print('CLUSTER %s LEFT AS IT IS: %s' % (name, e), flush=True); entries.append(dict(name=name, filled=False, skipped=str(e)))
         except (AssertionError, KeyError, SystemExit) as e:
             print('CLUSTER %s NOT FILLED: %r' % (name, e), flush=True); entries.append(dict(name=name, filled=False, error=repr(e)[:300]))
         assert rss() < RSS_LIMIT, 'STOPPED: planning has used %d MB of memory' % (rss() >> 20)
@@ -135,11 +137,12 @@ for g, grp in enumerate(groups):
         k0 = bisect.bisect_left(pos, m['file_from'] - 3_000_000); k1 = bisect.bisect_right(pos, m['file_to'] + 3_000_000) - 1
         a0 = pos[max(k0, 1)]; a1 = pos[min(k1, len(pos) - 2)]
         minis.append((a0, bytes(R.b[a0 - R.p0:m['file_from'] - R.p0]), bytes(R.b[m['file_to'] - R.p0:a1 - R.p0]),
-                      bytes(R.b[m['file_from'] - R.p0:m['file_to'] - R.p0]) if m.get('by_sound') else None))
+                      bytes(R.b[m['file_from'] - R.p0:m['file_to'] - R.p0]) if m.get('by_sound') else None,
+                      bytes(R.b[m['file_from'] - R.p0:m['file_to'] - R.p0])))
     del S, R, b; gc.collect()
     cum = sum(e['counter_shift']['counts'] for gg, es in plan.items() if gg.isdigit() and int(gg) < g for e in es if e.get('counter_shift'))   # earlier stretches' run-ahead
     cum += int(os.environ.get('FILL_SHIFT_BEFORE', '0'))   # and that of the glitch bridges before this stretch (capture_patch.py)
-    for m, (a0, pre, post, orig_mid) in zip(mods, minis):
+    for m, (a0, pre, post, orig_mid, orig_range) in zip(mods, minis):
         post_orig = bytes(post); post = bytearray(post); p = 0
         while p < len(post):
             mg, t, ep, pi, sq, st, rq, al = H.unpack_from(post, p)
@@ -152,9 +155,11 @@ for g, grp in enumerate(groups):
         shifts = [(len(pre) + m['counter_shift']['at'], m['counter_shift']['counts'])] if m.get('counter_shift') else []
         whole = pre + m['data'] + bytes(post)
         known = []
-        if orig_mid is not None:            # a sound fill leaves its cluster's other glitches: the problems the capture had there are known
-            _, N0 = check(pre + orig_mid + post_orig, a0, lambda *_: None, seam, found=known); del N0
-        ok, N = check(renumber(whole, shifts) if shifts else whole, a0, print, seam, known=set(known)); del N, whole
+        # the problems the capture already had in the stretch are known: a sound fill leaves its cluster's other glitches, and a
+        # window may reach over a later cluster left as it is (2026-12-07: short units of a cluster the clip could not fill)
+        _, N0 = check(pre + (orig_mid if orig_mid is not None else orig_range) + post_orig, a0, lambda *_: None, seam, found=known); del N0
+        ok, N = check(renumber(whole, shifts) if shifts else whole, a0, print, seam, known=set(known),
+                      clip=set(m['rep'].get('clip_broken', []))); del N, whole
         cum_before = cum
         if m.get('counter_shift'): cum += m['counter_shift']['counts']
         if m['rep'].get('append_seam'): print('  %s: append seam; the donor\'s sound sits %s samples off the capture\'s against the picture, taken up in the seam\'s resync intervals' % (m['rep']['name'], m['rep'].get('append_av_shift_samples')), flush=True)
@@ -162,6 +167,8 @@ for g, grp in enumerate(groups):
         rj = json.loads(json.dumps(m['rep'], default=str))
         if cum_before:          # the units as the patched capture numbers them: lowered by every run-ahead glitch before this range
             rj['video_units_filled'] = [[(a - cum_before) % 65536, (b - cum_before) % 65536] for a, b in rj.get('video_units_filled', [])]
+            for k in ('clip_broken', 'clip_broken_kept', 'clip_absent'):
+                if rj.get(k): rj[k] = [(c - cum_before) % 65536 for c in rj[k]]
         entries.append(dict(name=m['rep']['name'], filled=True, structure_ok=bool(ok), file=fn, bytes=len(m['data']), sha256=hashlib.sha256(m['data']).hexdigest(),
                             file_from=m['file_from'], file_to=m['file_to'], kv=m['kv'], ka=m['ka'], counter_shift=m.get('counter_shift'), rep=rj))
         print('  %s: structure %s, %d -> %d bytes, +%d video +%d audio transfers, units %s, samples %s' % (m['rep']['name'], 'PASSED' if ok else 'FAILED', m['file_to'] - m['file_from'], len(m['data']),

@@ -781,7 +781,7 @@ def run(T, ats, joins_d, W, clips=None, placed=()):
                 '' if e['rep']['offsets'][1] == e['rep']['offsets'][2] else ', %+d after it' % e['rep']['offsets'][2], e['rep'].get('video_units_filled')))
         for b in bridges: log('%s: bridges units %d-%d whole from %s' % (b['name'], b['units'][0], b['units'][1], os.path.basename(b['donor'])))
         return dict(entries=[{k: e[k] for k in ('name', 'bytes', 'file_from', 'file_to', 'kv', 'ka', 'sha256')} | dict(units=e['rep'].get('video_units_filled', []), counter_jump=e['rep'].get('counter_jump'),
-                                                                                                             clip=e['rep'].get('clip')) for e in ents]
+                                                                                                             clip=e['rep'].get('clip'), clip_broken=e['rep'].get('clip_broken', [])) for e in ents]
                     + [{k: b[k] for k in ('name', 'bytes', 'file_from', 'file_to', 'kv', 'ka', 'sha256')} | dict(units=[b['units']], clip=os.path.basename(b['donor']),
                        counter_jump=dict(after_unit=b['after_unit'], to=b['to_unit'], ahead=b['ahead']) if b.get('ahead') else None) for b in bridges],
                     left=[dict(name=e['name'], why=e['skipped']) for g, *_ in events for e in P.get(str(g), []) if e.get('skipped')])
@@ -843,6 +843,9 @@ def run(T, ats, joins_d, W, clips=None, placed=()):
     # a bridge's clip units the plan found broken, in the patched capture's numbering (clip unit - offset): taken from the
     # bridge measurement, which every run makes or reuses, not from the plan record, which an earlier run may have stored
     cb = {b['name']: [(d - b['offset']) % 65536 for d in b.get('clip_broken', [])] for b in bridges}
+    # a fill's units the clip had broken (put in as the Shuttle sent them) or not at all, as the patched capture numbers them
+    for e in pl['entries']:
+        if e.get('clip_broken') and e['name'] not in cb: cb[e['name']] = e['clip_broken']
     sc_sha, spans = sidecar_gate(LIVE, NEWLOG, [(u[0], u[1], hint(e), cb.get(e['name'], [])) for e in pl['entries'] for u in e['units']], OUTCSV, FL, jumps)
     hd, tl = digests(juicefs_path(PATCH['tpc']), expect)          # verification: the stored file's ends, recorded for swap's check
     replaced = [p for pc in parts[1:] for p in pc]               # the later parts and their sidecars: removed by swap

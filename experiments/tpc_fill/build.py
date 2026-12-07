@@ -109,6 +109,10 @@ def align(S, D_mono, seg0, seg1, around=None, reach=8000):
     k = int(np.argmax(r))
     return lo + k - seg0, float(r[k])
 
+class ClipHasNothing(AssertionError):
+    """a gap of the cluster where the clip has no unit whole: it would put in only the clip's own damage, so the cluster is left
+    as it is (listed with its reason), not filled and not a failure of the patch"""
+
 def build_cluster(S, vgs, ags, est_off, name, k_limit=1 << 60):
     R = S.R; rep = dict(name=name, video_gaps=[(g['c1'], g['c2']) for g in vgs], audio_gaps=[(g['c1'], g['c2'], g['n']) for g in ags])
     rec_at = lambda so: R.recs[R.vpk[R.vrec_of(so)][1]][0]        # file offset of the record holding video stream byte so
@@ -133,8 +137,19 @@ def build_cluster(S, vgs, ags, est_off, name, k_limit=1 << 60):
         if OFF_MAP is not None: return OFF_MAP[c % 65536]
         return OFF_AFTER if past or after_jump(c) else OFF
     def new_c(c): return (c - jump['ahead']) % 65536 if after_jump(c) and 'ahead' in jump else c % 65536   # a counter as the patched capture has it
-    def make_rows(c, row7):
-        o = off_for(c)
+    # the clip's picture units that are not whole (its own device damage: a stall, a unit a line short), counter -> the span of
+    # its bytes from its marker to the next. A gap is filled unit by unit: from the clip's whole unit where it has one; with
+    # pairing 'same', where the clip's unit at that moment is broken, from that unit as the Shuttle sent it (its counter set to
+    # the capture's), which the render repairs as it repairs any; where the clip has no unit there, with none, which the
+    # render covers as it covers a lost unit. Until 2026-12-07 one unit the clip lacked whole refused its whole cluster: two
+    # passes of a weak tape stall at the same moments, and at 2:00, 2:14 and 3:16 of one the clip had 2 of 3, 2 of 3 and
+    # 1 of 2 of the capture's lost units whole or repairable, and none was used.
+    DM = {}
+    for i, (o, c, fm, ok) in enumerate(D.marks):
+        if fm != 0xe801 or ok or c in DM or i + 1 >= len(D.marks): continue
+        DM[c] = (o, D.marks[i + 1][0])
+    def make_rows(c, row7, o=None):
+        o = off_for(c) if o is None else o
         if PAIRING == 'same':
             u = donor_rows(c + o).copy(); u[PAD, 0::2] = 128; u[PAD, 1::2] = 16; return u
         return synth_rows(donor_rows(c + o - 1), donor_rows(c + o), row7)
@@ -150,7 +165,9 @@ def build_cluster(S, vgs, ags, est_off, name, k_limit=1 << 60):
             a, b = (g['c1'] + 1) % 65536, g['c2'] % 65536
             return (rsa[b] - rsa[a]) / 1601.6 if a in rsa and b in rsa else None
         if OFF_AFTER is not None and not past:
-            cand = [g for g in vgs if by_sound(g) is not None and g['n'] - by_sound(g) > 0.5]
+            # ahead or behind: a gap whose counters say more units than its sound (the Shuttle counted units the tape never had)
+            # or fewer (2026-12-07: one counter step over 3202 samples, two units of picture and sound under one count)
+            cand = [g for g in vgs if by_sound(g) is not None and abs(g['n'] - by_sound(g)) > 0.5]
             assert len(cand) <= 1, ('FILL_OFF_AFTER: %d gaps whose counters run ahead of their sound, not one' % len(cand), [(g['c1'], g['c2'], by_sound(g)) for g in vgs])
             if cand: jump.update(c1=cand[0]['c1'], c2=cand[0]['c2'], g=cand[0])   # c2 decides which offset a counter takes; widening below may move both edges
         # widen each gap over neighbouring whole units that do not match what the donor shows at that moment (torn units)
@@ -189,7 +206,8 @@ def build_cluster(S, vgs, ags, est_off, name, k_limit=1 << 60):
             assert g['n'] - k == ahead, ('the counters run %d units ahead across the glitch, the two offsets say %d' % (g['n'] - k, ahead))
             jump.update(c1=g['c1'], c2=g['c2'], k=k, ahead=ahead); g['n'] = k; g['jump'] = True
             rep['counter_jump'] = dict(after_unit=(g['c1'] + k) % 65536, to=g['c2'], ahead=ahead, renumbered_to=(g['c2'] - ahead) % 65536, units_by_sound=round(real, 3))
-            S.log('  %s: counters run %d ahead across units %d-%d; filled with %d units by the sound; %d and every counter after it lowered by %d' % (name, ahead, g['c1'], g['c2'], k, g['c2'], ahead))
+            S.log('  %s: counters run %d %s across units %d-%d; filled with %d units by the sound; %d and every counter after it %s by %d' % (
+                name, abs(ahead), 'ahead' if ahead > 0 else 'behind', g['c1'], g['c2'], k, g['c2'], 'lowered' if ahead > 0 else 'raised', abs(ahead)))
         rep['video_gaps_final'] = [(g['c1'], g['c2'], g['n'], g.get('checked')) for g in vgs]
         s_first = vgs[0]['s_from']; s_last = vgs[-1]['s_to']
         q0 = S.vseq_of_stream(s_first); q1 = S.vseq_of_stream(s_last)
@@ -201,17 +219,32 @@ def build_cluster(S, vgs, ags, est_off, name, k_limit=1 << 60):
         k0 = R.tx[(0x83, q0)][0]; so0 = [s for s, k in R.vpk if k == k0][0]
         def win_stream(q_last):
             k1 = R.tx[(0x83, q_last)][1]; so1 = [s for s, k in R.vpk if k == k1][0] + R.recs[k1][7]; return so1
+        # each gap's new units, unit by unit (see DM): the capture's counter c from the clip's unit c + its offset. A run-ahead
+        # (or run-behind) glitch's units all come at FILL_OFF: they are the tape's units before the counters after it, which a
+        # run-behind fill numbers up to and past c2 (its own counter c2 then moves on by the run-behind)
+        clip_broken = []; clip_absent = []
+        def fill(g):
+            row7 = t_rows(g['c1'])[7]; o_g = OFF if g.get('jump') else None; units = []; whole = 0
+            for j in range(1, g['n'] + 1):
+                c = g['c1'] + j; o = off_for(c) if o_g is None else o_g; a = (c + o) % 65536
+                num = c % 65536 if g.get('jump') else new_c(c)              # the counter as the patched capture has it
+                if a in DU or PAIRING != 'same':
+                    units.append(unit_bytes(c, make_rows(c, row7, o_g))); whole += 1
+                elif a in DM:
+                    u = bytearray(dv[DM[a][0]:DM[a][1]]); u[4:6] = (c % 65536).to_bytes(2, 'little'); units.append(bytes(u)); clip_broken.append(num)
+                else: clip_absent.append(num)
+            if not whole: raise ClipHasNothing('the clip has none of units %d-%d whole' % ((g['c1'] + 1) % 65536, (g['c1'] + g['n']) % 65536))
+            return units
+        fills = [fill(g) for g in vgs]
         def assemble(q_last):
             so1 = win_stream(q_last); out = bytearray(); pos = so0
-            for g in vgs:
+            for g, units in zip(vgs, fills):
                 out += R.v[pos:g['s_from']]
-                row7 = t_rows(g['c1'])[7]
-                for j in range(1, g['n'] + 1):
-                    c = g['c1'] + j; out += unit_bytes(c, make_rows(c, row7))
+                for u in units: out += u
                 pos = g['s_to']
             out += R.v[pos:so1]; return out
         # extend the window until the packet-size mix is near the usual one (by arithmetic; the stream is assembled once)
-        delta = sum(g['n'] * UNIT - (g['s_to'] - g['s_from']) for g in vgs)
+        delta = sum(sum(len(u) for u in units) - (g['s_to'] - g['s_from']) for g, units in zip(vgs, fills))
         nb = sum(S.vstats(s)[1] for s in range(q0, q1 + 1)) + delta; n_old = sum(S.vstats(s)[0] for s in range(q0, q1 + 1))
         while True:
             best = None
@@ -237,7 +270,10 @@ def build_cluster(S, vgs, ags, est_off, name, k_limit=1 << 60):
         assert sum(sizes) == len(ns), (sum(sizes), len(ns))
         vnew = (ns, sizes); vwin = (q0, q1)
         rep.update(video_window=[q0, q1], video_added_transfers=kv, video_long_share=round(f, 4), video_odd_bytes=odd, video_bytes_added=len(ns) - (win_stream(q1) - so0),
-                   video_units_filled=[[new_c(g['c1'] + 1), new_c(g['c1'] + g['n'])] for g in vgs])
+                   video_units_filled=[[(g['c1'] + 1) % 65536, (g['c1'] + g['n']) % 65536] if g.get('jump') else [new_c(g['c1'] + 1), new_c(g['c1'] + g['n'])] for g in vgs],
+                   clip_broken=sorted(clip_broken + clip_absent), clip_broken_kept=sorted(clip_broken), clip_absent=sorted(clip_absent))
+        if clip_broken or clip_absent:
+            S.log('  %s: the clip\'s own damage in the gaps: units %s as the Shuttle sent them, units %s not in it' % (name, sorted(clip_broken), sorted(clip_absent)))
     # ================= audio
     anew = None; ka = 0; awin = None
     if ags:
@@ -515,7 +551,13 @@ def build_cluster(S, vgs, ags, est_off, name, k_limit=1 << 60):
     cshift = None
     if jump:
         # where the renumbering starts: the first header or resync from the glitch's end on; every one before it is earlier
-        its = renum.items(out); pre = [p for p, c, _ in its if not after_jump(c)]; post = [p for p, c, _ in its if after_jump(c)]
+        # A run-behind fill numbers its last units c2, c2+1, ... as the capture's own units from c2 on are numbered until they
+        # are moved on: of each such counter, the first header and the first resync (in file order) are the fill's.
+        extra = {(jump['c2'] + i) % 65536 for i in range(max(0, -jump['ahead']))}; seen = set(); pre = []; post = []
+        for p, c, kind in sorted(renum.items(out)):
+            if c in extra and (c, kind) not in seen: seen.add((c, kind)); pre.append(p)
+            elif after_jump(c): post.append(p)
+            else: pre.append(p)
         assert post and (not pre or max(pre) < min(post)), ('the units and resyncs either side of the glitch interleave in the file', name)
         cshift = dict(at=min(post), counts=jump['ahead']); rep['counter_shift'] = cshift; JUMP_DONE = True
     return dict(file_from=f_lo, file_to=f_hi, data=bytes(out), kv=kv, ka=ka, rep=rep, counter_shift=cshift)
@@ -606,12 +648,14 @@ def apply(R, mods):
     out += copy(pos, R.p0 + len(R.b), ov, oa)
     return bytes(out)
 
-def check(b, p0, log, seam_units=(), found=None, known=()):
+def check(b, p0, log, seam_units=(), found=None, known=(), clip=()):
     """structural check of a filled stretch: sequence continuity, whole transfers, every unit, every resync interval.
     seam_units: counters c whose interval c -> c+1 lies in an append seam, where the two passes' different audio offsets
     are taken up: such an interval may be anything within half a unit of 1601.6.
     found: a list given to collect the unit and resync problems, by counters; known: such problems the capture already had
-    and a fill left alone (a sound fill leaves its cluster's other glitches as they are), which do not fail the check"""
+    and a fill left alone (a sound fill leaves its cluster's other glitches as they are), which do not fail the check;
+    clip: counters the fill put in as the clip had them, broken or not at all: a break whose every unit between is one of
+    them is the clip's own damage, logged, and does not fail the check"""
     N = Region(b, p0); ok = True; last = {}
     for pos, t, ep, pi, seq, st, req, al in N.recs:
         if t != 0: continue
@@ -630,7 +674,10 @@ def check(b, p0, log, seam_units=(), found=None, known=()):
         if o2 - o1 != UNIT or (c2 - c1) % 65536 != 1:
             key = ('unit', c1, c2, o2 - o1)
             if found is not None: found.append(key)
-            if key not in known: ok = False; log('  unit problem after %d: next %d, %d bytes apart' % (c1, c2, o2 - o1))
+            between = [(c1 + i) % 65536 for i in range(1, (c2 - c1) % 65536)]
+            if key in known: pass
+            elif between and all(c in clip for c in between): log('  the clip\'s own damage after %d: next whole %d, %d bytes apart' % (c1, c2, o2 - o1))
+            else: ok = False; log('  unit problem after %d: next %d, %d bytes apart' % (c1, c2, o2 - o1))
     for (i1, s1, c1), (i2, s2, c2) in zip(N.resyncs, N.resyncs[1:]):
         seam = c1 % 65536 in seam_units and abs(s2 - s1 - 1601.6) <= 800
         if (c2 - c1) % 65536 != 1 or (s2 - s1 not in (1601, 1602) and not seam):
