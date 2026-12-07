@@ -417,12 +417,10 @@ def sidecar_gate(LIVE, NEWLOG, filled16, OUTCSV, first_line=None, jumps=()):
     # each patched span in extended counters: the live counter that the span's 16-bit counters name
     spans = []; allow = {}
     for a16, b16, hint, *al in filled16:
-        # the span is located by the first of its units either sidecar numbers: a unit kept broken (the capture's own stall,
-        # the clip's) has no counter row (2026-12-07: 38988, the first of 38988-38990, matched only another wrap's 38988)
-        cand = []
-        for d in range((b16 - a16) % 65536 + 1):
-            cand = [c - d for c in list(L) + list(N) if c % 65536 == (a16 + d) % 65536]
-            if cand: break
+        # the span is located by any of its units either sidecar numbers, nearest the fill: a unit kept broken (the capture's
+        # own stall, the clip's) has no counter row (2026-12-07: 38988, the first of 38988-38990, matched only another wrap's)
+        # (every unit of the span is looked up: the first may match only another wrap's counter, 36.4 minutes away)
+        cand = [c - d for d in range((b16 - a16) % 65536 + 1) for c in list(L) + list(N) if c % 65536 == (a16 + d) % 65536]
         if not cand: fail('patched units %d-%d are in neither sidecar' % (a16, b16))
         a = min(cand, key=lambda c: abs(c - hint)) if hint is not None else min(cand)
         if hint is not None and abs(a - hint) > 30000: fail('patched unit %d is nowhere near where its fill is (%d)' % (a16, hint))
