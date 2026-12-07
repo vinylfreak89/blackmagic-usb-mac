@@ -49,7 +49,13 @@ def lock_loss(n1, c1, n2, c2):
     """whether the units between the frame of counter c1 (log line n1) and that of c2 (n2) are only the Shuttle's lock loss:
     at least one no-signal unit (kind 1), the others short, unframed or of another format, and nothing the host lost"""
     span = (c2 - c1) % 65536
-    between = [u for u in units if (n1 < u[0] < n2 and u[1] % 65536 not in (c1 % 65536, c2 % 65536)) or (u[0] > n1 and 0 < (u[1] - c1) % 65536 < span)]
+    # A no-signal unit's counter is its own numbering, apart from the picture units' (CLAUDE.md §6), so only its place in the
+    # log puts it between the two frames: numbered like the frame after the gap it was left out, and the gap filled (2026-12-07:
+    # three stalls of one tape shown blue), and numbered inside the gap but logged after it, it would have been counted
+    def inside(u):
+        if u[3] == 1: return n1 < u[0] < n2
+        return (n1 < u[0] < n2 and u[1] % 65536 not in (c1 % 65536, c2 % 65536)) or (u[0] > n1 and 0 < (u[1] - c1) % 65536 < span)
+    between = [u for u in units if inside(u)]
     if any(u[5] or u[3] < 0 or u[4] == 1 for u in between): return False          # host loss, ring loss or a hole
     if any(u[3] == 0 and u[4] == 0 for u in between): return False                # a whole picture unit not shown
     return any(u[3] == 1 for u in between) and not lost_between(c1, c2)
