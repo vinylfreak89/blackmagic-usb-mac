@@ -167,7 +167,7 @@ for g, grp in enumerate(groups):
         rj = json.loads(json.dumps(m['rep'], default=str))
         if cum_before:          # the units as the patched capture numbers them: lowered by every run-ahead glitch before this range
             rj['video_units_filled'] = [[(a - cum_before) % 65536, (b - cum_before) % 65536] for a, b in rj.get('video_units_filled', [])]
-            for k in ('clip_broken', 'clip_broken_kept', 'clip_absent'):
+            for k in ('clip_broken', 'clip_broken_kept', 'clip_absent', 'capture_kept'):
                 if rj.get(k): rj[k] = [(c - cum_before) % 65536 for c in rj[k]]
         entries.append(dict(name=m['rep']['name'], filled=True, structure_ok=bool(ok), file=fn, bytes=len(m['data']), sha256=hashlib.sha256(m['data']).hexdigest(),
                             file_from=m['file_from'], file_to=m['file_to'], kv=m['kv'], ka=m['ka'], counter_shift=m.get('counter_shift'), rep=rj))

@@ -222,17 +222,28 @@ def build_cluster(S, vgs, ags, est_off, name, k_limit=1 << 60):
         # each gap's new units, unit by unit (see DM): the capture's counter c from the clip's unit c + its offset. A run-ahead
         # (or run-behind) glitch's units all come at FILL_OFF: they are the tape's units before the counters after it, which a
         # run-behind fill numbers up to and past c2 (its own counter c2 then moves on by the run-behind)
-        clip_broken = []; clip_absent = []
+        # Where the clip has no unit at all, the capture's own unit at that counter is kept as it is (a stall the render covers).
+        # Where neither has one, the counter is left out only after a broken unit, as the Shuttle leaves one out: after a whole
+        # unit the parser takes a skipped counter for a broken stream and drops the unit before it too (2026-12-07 preview:
+        # 38987 then 38989 cost 38987 and 80 frames' audio times, 2 slots blue), so such a gap is left as it is.
+        clip_broken = []; clip_absent = []; capture_kept = []
+        T_OWN = {}
+        for i, (o, c, fm, ok) in enumerate(R.marks):
+            if fm == 0xe801 and i + 1 < len(R.marks): T_OWN.setdefault(c, []).append((o, R.marks[i + 1][0]))
         def fill(g):
-            row7 = t_rows(g['c1'])[7]; o_g = OFF if g.get('jump') else None; units = []; whole = 0
+            row7 = t_rows(g['c1'])[7]; o_g = OFF if g.get('jump') else None; units = []; whole = 0; prev_broken = False
             for j in range(1, g['n'] + 1):
                 c = g['c1'] + j; o = off_for(c) if o_g is None else o_g; a = (c + o) % 65536
                 num = c % 65536 if g.get('jump') else new_c(c)              # the counter as the patched capture has it
+                own = [x for x in T_OWN.get(c % 65536, []) if g['s_from'] <= x[0] < g['s_to']]
                 if a in DU or PAIRING != 'same':
-                    units.append(unit_bytes(c, make_rows(c, row7, o_g))); whole += 1
+                    units.append(unit_bytes(c, make_rows(c, row7, o_g))); whole += 1; prev_broken = False
                 elif a in DM:
-                    u = bytearray(dv[DM[a][0]:DM[a][1]]); u[4:6] = (c % 65536).to_bytes(2, 'little'); units.append(bytes(u)); clip_broken.append(num)
-                else: clip_absent.append(num)
+                    u = bytearray(dv[DM[a][0]:DM[a][1]]); u[4:6] = (c % 65536).to_bytes(2, 'little'); units.append(bytes(u)); clip_broken.append(num); prev_broken = True
+                elif own and not g.get('jump'):
+                    o0, o1 = own[0]; units.append(bytes(R.v[o0:o1])); capture_kept.append(num); prev_broken = o1 - o0 != UNIT
+                elif prev_broken: clip_absent.append(num)
+                else: raise ClipHasNothing('neither capture has unit %d, after a whole unit' % (c % 65536))
             if not whole: raise ClipHasNothing('the clip has none of units %d-%d whole' % ((g['c1'] + 1) % 65536, (g['c1'] + g['n']) % 65536))
             return units
         fills = [fill(g) for g in vgs]
@@ -271,9 +282,11 @@ def build_cluster(S, vgs, ags, est_off, name, k_limit=1 << 60):
         vnew = (ns, sizes); vwin = (q0, q1)
         rep.update(video_window=[q0, q1], video_added_transfers=kv, video_long_share=round(f, 4), video_odd_bytes=odd, video_bytes_added=len(ns) - (win_stream(q1) - so0),
                    video_units_filled=[[(g['c1'] + 1) % 65536, (g['c1'] + g['n']) % 65536] if g.get('jump') else [new_c(g['c1'] + 1), new_c(g['c1'] + g['n'])] for g in vgs],
-                   clip_broken=sorted(clip_broken + clip_absent), clip_broken_kept=sorted(clip_broken), clip_absent=sorted(clip_absent))
-        if clip_broken or clip_absent:
-            S.log('  %s: the clip\'s own damage in the gaps: units %s as the Shuttle sent them, units %s not in it' % (name, sorted(clip_broken), sorted(clip_absent)))
+                   clip_broken=sorted(clip_broken + clip_absent + capture_kept), clip_broken_kept=sorted(clip_broken), clip_absent=sorted(clip_absent),
+                   capture_kept=sorted(capture_kept))
+        if clip_broken or clip_absent or capture_kept:
+            S.log('  %s: the clip\'s own damage in the gaps: units %s as the Shuttle sent them, units %s in neither; units %s the capture\'s own, kept' % (
+                name, sorted(clip_broken), sorted(clip_absent), sorted(capture_kept)))
     # ================= audio
     anew = None; ka = 0; awin = None
     if ags:
