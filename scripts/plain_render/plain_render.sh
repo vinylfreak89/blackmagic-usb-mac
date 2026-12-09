@@ -48,6 +48,10 @@
 # two fields are not a weavable pair needs each field on its own, e.g. separatefields,scale=720:480,fps=60000/1001. The fps
 # step is needed: on separatefields' own timestamps ffmpeg 9 with -shortest takes 4 frames and then waits for audio that
 # cannot come until it takes more (measured 2026-10-24 at audio leads of 0.2-2 s). The recovery submodule's render.sh uses both.
+# PLAIN_RENDER_NO_ENCODE=1: everything up to the encoder, with no encoder: the replay, the relay and the audio relay run as in a
+# render and their logs (relay.log's fill and hold runs, schedule.json, the replay's repair lines) are written to WORKDIR, but
+# the frames and audio are read and discarded. OUT is not touched and no partial is made (pass /dev/null). This is how
+# analyze_render.py tells what a render would show at a stretch of a capture without rendering it.
 set -u
 # The whole script is one function, called on the last line: bash reads and parses all of it before running any of it.
 # Run as plain lines, bash reads the file as it goes, so an edit during a render makes the running render execute
@@ -56,13 +60,14 @@ main() {
 REPLACE=""; [ "${1:-}" = "--replace" ] && { REPLACE=--replace; shift; }
 SRC=${1:?usage: plain_render.sh [--replace] CAPTURE.tpc OUT.mov [WORKDIR]}; OUT=${2:?usage: plain_render.sh [--replace] CAPTURE.tpc OUT.mov [WORKDIR]}
 HERE=$(cd "$(dirname "$0")" && pwd); REPO=$(cd "$HERE/../.." && pwd)
+NOENC=${PLAIN_RENDER_NO_ENCODE:-0}
 RP="$REPO/src/frameserver/frameserver_replay"
 D=${3:-$(mktemp -d "${TMPDIR:-/tmp}/plain_render.XXXXXX")}; mkdir -p "$D"
 PART="$(dirname "$OUT")/.$(basename "$OUT" .mov).partial.mov"
 # An existing output is never touched unless --replace is given; then it stays intact until the new render has passed its
 # checks and takes its name.
-[ -e "$OUT" ] && [ -z "$REPLACE" ] && { echo "REFUSE: output exists: $OUT (add --replace to overwrite it)"; exit 2; }
-[ -e "$OUT" ] && [ ! -f "$OUT" ] && { echo "REFUSE: output exists and is not a file: $OUT"; exit 2; }
+[ "$NOENC" != 1 ] && [ -e "$OUT" ] && [ -z "$REPLACE" ] && { echo "REFUSE: output exists: $OUT (add --replace to overwrite it)"; exit 2; }
+[ "$NOENC" != 1 ] && [ -e "$OUT" ] && [ ! -f "$OUT" ] && { echo "REFUSE: output exists and is not a file: $OUT"; exit 2; }
 DLOG=${PLAIN_RENDER_DECISION_LOG:-}
 [ -n "$DLOG" ] && [ -e "$DLOG" ] && { echo "REFUSE: decision log exists: $DLOG"; exit 2; }
 [ -x "$RP" ] || { echo "REFUSE: build $RP first (make -C src/frameserver frameserver_replay)"; exit 2; }
@@ -71,7 +76,7 @@ make -C "$REPO/src/frameserver" -q frameserver_replay || { echo "REFUSE: $RP is 
 # macOS with "Code Signature Invalid" before it runs (2026-10-21). Read it in full first, then check its signature.
 cat "$RP" > /dev/null || { echo "REFUSE: could not read $RP"; exit 2; }
 codesign -v "$RP" 2>/dev/null || { echo "REFUSE: $RP fails its code-signature check"; exit 2; }
-rm -f "$D/v.fifo" "$D/a.fifo" "$D/cap.fifo" "$D/a.s24" "$D/timing.csv" "$D/replay.done" "$D/a0.json" "$D/schedule.json" "$D/audio.json" "$D/lost_counters.txt" "$D/checked_read.rc" "$D/vraw.fifo" "$D/filter.rc"
+rm -f "$D/v.fifo" "$D/a.fifo" "$D/cap.fifo" "$D/a.s24" "$D/timing.csv" "$D/replay.done" "$D/a0.json" "$D/schedule.json" "$D/relay.ended" "$D/audio.json" "$D/lost_counters.txt" "$D/checked_read.rc" "$D/vraw.fifo" "$D/filter.rc"
 mkfifo "$D/v.fifo" "$D/a.fifo"; date
 # Outputs are emptied in place, never deleted and recreated: JuiceMount (0.4) keeps a deleted file's write handle and its size
 # high-water mark per path, so a file recreated where one was deleted can receive writes into the deleted inode, or be reported at
@@ -109,14 +114,19 @@ else FL=$(python3 "$HERE/measure_first_line.py" "$SRC" "$D" 2>"$D/first_line.log
   cat "$D/first_line.log"; fi
 # The partial is made only now, when ffmpeg is about to write it: a refusal before this point (a sidecar or first line that
 # cannot be read) leaves nothing on the share (2026-11-22: two 0-byte .partial.mov stubs from renders refused at the sidecar).
-empty_in_place "$PART"
+[ "$NOENC" != 1 ] && empty_in_place "$PART"
 python3 "$HERE/audio_relay.py" "$D" "$D/a.fifo" 2>"$D/audio_relay.log" & AP=$!
+if [ "$NOENC" = 1 ]; then
+  # no encoder: the audio and the relay's frames are read and discarded; the relay's own exit status stands for the encoder's
+  { cat "$D/a.fifo" > /dev/null & CP=$!; python3 "$HERE/relay.py" "$D/v.fifo" "$D/timing.csv" "$LOST" 2>"$D/relay.log" > /dev/null; r=$?; wait $CP; exit $r; } & PL=$!
+else
 python3 "$HERE/relay.py" "$D/v.fifo" "$D/timing.csv" "$LOST" 2>"$D/relay.log" | ffmpeg -hide_banner -loglevel warning -nostdin \
   -thread_queue_size 64 -f rawvideo -pix_fmt uyvy422 -s 720x480 -r 30000/1001 -i pipe:0 \
   -thread_queue_size 4096 -f s24le -ar 48000 -ac 2 -i "$D/a.fifo" \
   -map 0:v -map 1:a \
   -vf "setparams=field_mode=tff:range=tv:color_primaries=smpte170m:color_trc=smpte170m:colorspace=smpte170m,${PLAIN_RENDER_DEINTERLACE:-yadif=mode=send_field:parity=tff},crop=704:480:8:0,setsar=10/11" \
   -c:v prores_videotoolbox -profile:v standard -c:a pcm_s24le -shortest -f mov -y "$PART" > "$D/ffmpeg.log" 2>&1 & PL=$!
+fi
 # The replay's input: the capture itself, or a FIFO fed by the checked reader. If the checked reader ends without opening the
 # FIFO (a setup error), the write end is opened once without blocking so the replay sees end of file instead of waiting forever.
 RSRC="$SRC"; CRP=""
@@ -166,6 +176,7 @@ wait $AP; ARC=$?; rm -f "$D/v.fifo" "$D/a.fifo"; date
 echo "replay exit $RC, encode exit $FRC, audio exit $ARC${FP:+, filter exit $FLC}"; grep -E "video obs|published|audio|skipped|failed|put back|^repair:" "$D/replay.log"; cat "$D/relay.log" "$D/audio_relay.log"
 if [ "$CRC" != 0 ]; then echo "CHECKED READ FAILED (exit $CRC): the capture was not proven intact; see $D/checked_read.log and $D/checked_read.json. Render not finished."; exit 1; fi
 if [ $RC -ne 0 ] || [ $FRC -ne 0 ] || [ $ARC -ne 0 ] || [ "$FLC" != 0 ]; then echo "RENDER FAILED: logs in $D, the unfinished render kept at $PART"; exit 1; fi
+if [ "$NOENC" = 1 ]; then echo "NO ENCODE: nothing written (PLAIN_RENDER_NO_ENCODE=1); logs in $D"; date; echo ALL DONE; return 0; fi
 python3 "$HERE/finish.py" "$D" "$PART" "$OUT" || { echo "RENDER FAILED: logs in $D, the unfinished render kept at $PART"; exit 1; }
 [ -z "${3:-}" ] && rm -rf "$D"
 date; echo ALL DONE
