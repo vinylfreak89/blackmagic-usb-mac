@@ -71,7 +71,7 @@ make -C "$REPO/src/frameserver" -q frameserver_replay || { echo "REFUSE: $RP is 
 # macOS with "Code Signature Invalid" before it runs (2026-10-21). Read it in full first, then check its signature.
 cat "$RP" > /dev/null || { echo "REFUSE: could not read $RP"; exit 2; }
 codesign -v "$RP" 2>/dev/null || { echo "REFUSE: $RP fails its code-signature check"; exit 2; }
-rm -f "$D/v.fifo" "$D/a.fifo" "$D/cap.fifo" "$D/a.s24" "$D/timing.csv" "$D/replay.done" "$D/a0.json" "$D/schedule.json" "$D/audio.json" "$D/lost_counters.txt" "$D/checked_read.rc" "$D/vraw.fifo" "$D/filter.rc"
+rm -f "$D/v.fifo" "$D/a.fifo" "$D/cap.fifo" "$D/a.s24" "$D/timing.csv" "$D/replay.done" "$D/a0.json" "$D/schedule.json" "$D/relay.ended" "$D/audio.json" "$D/lost_counters.txt" "$D/checked_read.rc" "$D/vraw.fifo" "$D/filter.rc"
 mkfifo "$D/v.fifo" "$D/a.fifo"; date
 # Outputs are emptied in place, never deleted and recreated: JuiceMount (0.4) keeps a deleted file's write handle and its size
 # high-water mark per path, so a file recreated where one was deleted can receive writes into the deleted inode, or be reported at
@@ -111,7 +111,9 @@ else FL=$(python3 "$HERE/measure_first_line.py" "$SRC" "$D" 2>"$D/first_line.log
 # cannot be read) leaves nothing on the share (2026-11-22: two 0-byte .partial.mov stubs from renders refused at the sidecar).
 empty_in_place "$PART"
 python3 "$HERE/audio_relay.py" "$D" "$D/a.fifo" 2>"$D/audio_relay.log" & AP=$!
-python3 "$HERE/relay.py" "$D/v.fifo" "$D/timing.csv" "$LOST" 2>"$D/relay.log" | ffmpeg -hide_banner -loglevel warning -nostdin \
+# relay.ended: made when the relay's process exits, however it exits (killed included), so audio_relay.py, waiting for the
+# relay's a0.json, can tell a relay still placing its first frame from one that never will
+{ python3 "$HERE/relay.py" "$D/v.fifo" "$D/timing.csv" "$LOST" 2>"$D/relay.log"; touch "$D/relay.ended"; } | ffmpeg -hide_banner -loglevel warning -nostdin \
   -thread_queue_size 64 -f rawvideo -pix_fmt uyvy422 -s 720x480 -r 30000/1001 -i pipe:0 \
   -thread_queue_size 4096 -f s24le -ar 48000 -ac 2 -i "$D/a.fifo" \
   -map 0:v -map 1:a \

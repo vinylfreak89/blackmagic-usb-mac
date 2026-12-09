@@ -111,4 +111,30 @@ j = json.load(open(os.path.join(d, 'audio.json'))) if os.path.exists(os.path.joi
 assert p_.returncode == 0 and 'Broken pipe' not in err and 'Exception ignored' not in err, (p_.returncode, err)
 assert j and j['ended_by_reader'], j
 print('11 ok: a reader gone before the last buffered bytes: ended cleanly, ended_by_reader')
+# 12. the replay has exited (replay.done) before the relay publishes a0.json: the relay places its first frame from the log the
+#     replay finishes flushing as it exits, so the audio relay must wait for a0.json, not give up (2026-12-09: a 40-unit
+#     window failed so). It ends its wait only on the relay's own end (relay.ended): then without a0.json it fails.
+#     The relay's late publication is staged at a known point: the audio relay has opened the FIFO (the reader's open
+#     returned) and replay.done is already there; it must still be running after its own 1 s wait ceiling has passed twice.
+def staged(publish_a0):
+    d = tempfile.mkdtemp(); ordinal = 0
+    with open(os.path.join(d, 'timing.csv'), 'w') as log, open(os.path.join(d, 'a.s24'), 'wb') as pcm:
+        log.write('kind,...\n')
+        for c in range(3):
+            n = n_at(c); log.write('A,%d,%d,240000,%d,0,%d,0\n' % (ordinal, c * U, n, c)); ordinal += n; pcm.write(b'\1' * 6 * n)
+    open(os.path.join(d, 'replay.done'), 'w').close()
+    fifo = os.path.join(d, 'a.fifo'); os.mkfifo(fifo)
+    p_ = subprocess.Popen([sys.executable, os.path.join(HERE, 'audio_relay.py'), d, fifo], stderr=subprocess.PIPE, text=True)
+    f = open(fifo, 'rb')                                  # returns once the audio relay has opened it: it is in its wait now
+    try: p_.wait(timeout=2.5); early = True               # two of its 1 s ceilings: a relay that gives up has done so
+    except subprocess.TimeoutExpired: early = False
+    if publish_a0: json.dump(dict(a0_ticks=0), open(os.path.join(d, 'a0.json.new'), 'w')); os.replace(os.path.join(d, 'a0.json.new'), os.path.join(d, 'a0.json'))
+    open(os.path.join(d, 'relay.ended'), 'w').close()
+    data = f.read(); f.close(); err = p_.communicate(timeout=60)[1]; shutil.rmtree(d)
+    return early, p_.returncode, len(data), err
+early, rc, n, err = staged(True)
+assert not early and rc == 0 and n == 6 * sum(n_at(c) for c in range(3)), (early, rc, n, err)
+early, rc, n, err = staged(False)
+assert not early and rc == 3 and 'relay ended without placing a frame' in err, (early, rc, n, err)
+print('12 ok: replay exited before the relay\'s a0.json: waited for it; a relay that ended without one: failed')
 print('audio_relay: all tests passed')
