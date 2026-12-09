@@ -7,6 +7,7 @@ import sys, os, json, time, hashlib, bisect, resource, gc
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from build import *
 from renum import renumber
+from known import still_known
 T, SIDECAR, WORK = sys.argv[1], sys.argv[2], sys.argv[3]
 g_first = int(sys.argv[4]) if len(sys.argv) > 4 else 1; g_last = int(sys.argv[5]) if len(sys.argv) > 5 else 10 ** 6
 RANGE = (int(sys.argv[6]), int(sys.argv[7])) if len(sys.argv) > 7 else None
@@ -158,11 +159,7 @@ for g, grp in enumerate(groups):
         # the problems the capture already had in the stretch are known: a sound fill leaves its cluster's other glitches, and a
         # window may reach over a later cluster left as it is (2026-12-07: short units of a cluster the clip could not fill)
         _, N0 = check(pre + (orig_mid if orig_mid is not None else orig_range) + post_orig, a0, lambda *_: None, seam, found=known); del N0
-        # but not inside what the fill rebuilt: a problem there that matches the capture's (same counters, same length) would
-        # be the fill's own and pass unseen (2026-12-07 review)
-        filled = [(lo, hi) for lo, hi in m['rep'].get('video_units_filled', [])]
-        hits = lambda c1, c2: any(((lo - c1) % 65536 <= (c2 - c1) % 65536) or ((c1 - lo) % 65536 <= (hi - lo) % 65536) for lo, hi in filled)
-        known = [k for k in known if not hits(k[1], k[2])]
+        known = still_known(known, m['rep'].get('video_units_filled', []), bool(m.get('by_sound')) and not m['rep'].get('seams'))
         ok, N = check(renumber(whole, shifts) if shifts else whole, a0, print, seam, known=set(known),
                       clip=set(m['rep'].get('clip_broken', []))); del N, whole
         cum_before = cum
