@@ -16,13 +16,15 @@ counter steps by exactly one. An untrusted break keeps the audio contiguous and 
 Reads D/timing.csv (its A lines) and D/a.s24 as the replay writes them, waiting (kqueue) on the file it needs to grow and on
 D itself, whose change wakes it the moment a0.json or replay.done appears; a 1 s ceiling only covers a missed event. The
 replay's exit (D/replay.done) ends the stream. Writes D/audio.json: samples
-written, silence inserted (counter, samples), discontinuities, re-anchors earlier than the audio. Exit 3 if the audio ends
-before the first frame or the replay ended without the files the log promised."""
+written, silence inserted (counter, samples), discontinuities, re-anchors earlier than the audio. Exit 3 if the relay ended
+(D/relay.ended) without placing a frame, or the replay ended without the files the log promised. The replay's exit alone
+does not end the wait for a0.json: the relay places its first frame from the log, which the replay can finish flushing as it
+exits, so a short input once failed here with its frames still being placed (2026-12-09, a 40-unit window)."""
 import json, os, select, sys
 D, FIFO = sys.argv[1], sys.argv[2]
 DISC, UNANCHORED, COUNTER_GAP = 1, 4, 8
 TRUST_LO, TRUST_HI, TRUST_INTERVALS = 1594, 1609, 3         # samples per resync interval; intervals needed after the anchor
-logp, pcmp, a0p, donep = (os.path.join(D, n) for n in ('timing.csv', 'a.s24', 'a0.json', 'replay.done'))
+logp, pcmp, a0p, donep, endp = (os.path.join(D, n) for n in ('timing.csv', 'a.s24', 'a0.json', 'replay.done', 'relay.ended'))
 kq = select.kqueue(); dir_fd = os.open(D, os.O_RDONLY)
 
 def wait_for(file_fd=None):
@@ -36,7 +38,7 @@ def fail(m):
 
 out = open(FIFO, 'wb')          # first: ffmpeg's open of this input waits for a writer, and the video must not wait on it
 while not os.path.exists(a0p):  # the video timeline's origin, set by relay.py at the first frame it places
-    if os.path.exists(donep) and not os.path.exists(a0p): fail('the replay ended before any frame was placed')
+    if os.path.exists(endp) and not os.path.exists(a0p): fail('the relay ended without placing a frame')
     wait_for()
 a0 = json.load(open(a0p))['a0_ticks']
 
