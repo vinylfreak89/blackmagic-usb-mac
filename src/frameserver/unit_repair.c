@@ -447,7 +447,7 @@ ur_status ur_repair(const uint8_t *unit, size_t count, const uint8_t *previous, 
     #undef MARK_LOST
     uint8_t *rows = out + H;
     unsigned char kept[UR_ROWS], have[UR_ROWS], wait[UR_ROWS];
-    int lost_rows = 0;
+    int lost_rows = 0, big_loss = 0, phase_read = 0;
     for (int k = 0; k < UR_ROWS; k++){
         if (padding_row(k)){
             for (unsigned i = 0; i < L; i += 2){ rows[(size_t)k * L + i] = 0x80; rows[(size_t)k * L + i + 1] = 0x10; }
@@ -470,9 +470,14 @@ ur_status ur_repair(const uint8_t *unit, size_t count, const uint8_t *previous, 
             unbridged += !(b1 || b2);
         }
         r.unbridged_rows = (unsigned)unbridged;
-        if (unbridged > UR_MAX_REBUILT_ROWS){ st = UR_TOO_MUCH_LOST; goto done; }
+        /* Past the old limit only a lost field rebuilt from the one that arrived: rows lost in both fields at one height no
+         * more than the old regime allowed (one stall within 200 rows lost both only under restart padding, 8 + 9 rows),
+         * and, below, only a unit whose displaced part a phase check actually read (review 2026-12-08: with no previous
+         * unit and no rows in place beside the displaced ones, a stall 100 -> 370 with a hidden 8-byte deletion published
+         * 137 rows 4 samples off). */
+        big_loss = lost_rows > UR_MAX_REBUILT_ROWS;
+        if (big_loss && unbridged > UR_MAX_BOTH_LOST){ st = UR_TOO_MUCH_LOST; goto done; }
     }
-    (void)lost_rows;
 
     /* 4. Checks on what the bytes placed (never used to place anything; any failure declines). Every picture row kept
      *    must start on the tape's blanking (a few rows may not: deck flags, edits; three in a row may not), the part
@@ -518,6 +523,7 @@ ur_status ur_repair(const uint8_t *unit, size_t count, const uint8_t *previous, 
             }
         }
         if (nd >= 20){
+            phase_read = 1;
             for (int i = 1; i < nd; i++) for (int j = i; j > 0 && d[j - 1] > d[j]; j--){ int t = d[j]; d[j] = d[j - 1]; d[j - 1] = t; }
             r.edge_check = d[nd / 2];
             if (d[nd / 2] > 2 || d[nd / 2] < -2){ st = UR_CHECK; goto done; }   // half-samples: more than a sample apart
@@ -539,6 +545,7 @@ ur_status ur_repair(const uint8_t *unit, size_t count, const uint8_t *previous, 
                     cnt[side]++;
                 }
                 if (cnt[0] >= 20 && cnt[1] >= 20){
+                    phase_read = 1;
                     int bi[2] = {0, 0};
                     for (int sd = 0; sd < 2; sd++) for (int i = 1; i < 17; i++) if (acc[sd][i] < acc[sd][bi[sd]]) bi[sd] = i;
                     r.edge_check = 2 * (bi[1] - bi[0]);
@@ -546,6 +553,7 @@ ur_status ur_repair(const uint8_t *unit, size_t count, const uint8_t *previous, 
                 }
             }
         }
+        if (big_loss && r.suffix_row < UR_ROWS && !phase_read){ st = UR_TOO_MUCH_LOST; goto done; }   // displaced, unverified
         if (tear_left(rows, kept)){ st = UR_SECOND_EVENT; goto done; }
         /* Every row against the other field's line beside it, whole frame (the vertical interval and head-switch rows
          * the tear check leaves out included): a block of rows put a whole stretch of samples sideways, as removing the
