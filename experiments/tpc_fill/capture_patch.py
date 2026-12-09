@@ -171,6 +171,48 @@ def busy(paths):
         out += [fp[f] + ' (JuiceMount write handle)' for f in sorted(juicemount_write_handles(fp))]
     return out
 
+OWN = 'outputs.json'      # in a job's work folder: the files its runs create, recorded before the first byte is written
+POOL_IDLE_S = 150        # JuiceMount closes a pooled write handle after 2 min idle; a path reused sooner writes into the old inode
+def own_outputs(W, paths):
+    """record paths as this work folder's own outputs, before any run of it writes them"""
+    p = os.path.join(W, OWN); have = json.load(open(p)) if os.path.exists(p) else []
+    json.dump(sorted(set(have) | set(paths)), open(p + '.new', 'w'), indent=1); os.replace(p + '.new', p)
+def clear_own_leftovers(W, paths, log=log):
+    """An earlier run's partial outputs, removed so this run can make them again (owner, 2026-12-08: a retry cleans up its own
+    partials). Only this work folder's own: recorded in outputs.json, or (runs before that record) last written after the
+    folder was made. Anything else, a finished patch waiting to be swapped in among them, still stops the run by name. A share
+    file is truncated, its JuiceMount write handle let go, deleted with its ._ companion, checked gone on JuiceFS, and the path
+    left idle again before anything writes it (memory juicemount-recreate-same-path: a path recreated sooner writes into the
+    deleted inode)."""
+    rec = set(json.load(open(os.path.join(W, OWN)))) if os.path.exists(os.path.join(W, OWN)) else set()
+    born = os.stat(W).st_birthtime
+    gone = []
+    for x in paths:
+        if not (os.path.lexists(x) or os.path.exists(juicefs_path(x))): continue
+        if x not in rec and os.stat(juicefs_path(x)).st_mtime < born: fail('left over from an earlier run, not this job\'s own: %s (remove it first)' % x)
+        others = [b for b in busy([x]) if not b.endswith('(JuiceMount write handle)')]
+        if others: fail('a leftover of an earlier run is still open: %s' % ', '.join(others))
+        n = os.path.getsize(juicefs_path(x))
+        if not on_share(x): os.remove(x); log('removed the earlier run\'s %s (%d bytes)' % (x, n)); continue
+        with open(x, 'r+b') as f: f.truncate(0)           # through the share: lowers JuiceMount's size mark for the path
+        gone.append(x); log('removing the earlier run\'s %s (%d bytes): truncated, waiting for the share to let go of it' % (x, n))
+    if not gone: return
+    def settle(what):
+        t0 = time.time()
+        while True:
+            held = [x for x in gone if busy([x])]
+            if not held and time.time() - t0 >= POOL_IDLE_S: return
+            if time.time() - t0 > 900: fail('the share still holds %s %d s after it was %s' % (', '.join(held), int(time.time() - t0), what))
+            time.sleep(15)
+    settle('truncated')
+    for x in gone:
+        os.remove(x)
+        c = os.path.join(os.path.dirname(x), '._' + os.path.basename(x))
+        if os.path.lexists(c): os.remove(c)
+    for x in gone:
+        if os.path.exists(juicefs_path(x)): fail('deleted through the share but still on JuiceFS: %s' % x)
+    settle('deleted'); log('removed %d leftover file(s) of the earlier run; the paths are idle again' % len(gone))
+
 # ------------------------------------------------------------------ 1. line up
 def lineup(T, D, grp, rows_per_byte):
     import numpy as np
@@ -828,9 +870,10 @@ def run(T, ats, joins_d, W, clips=None, placed=()):
     # 3
     NEWLOG = os.path.join(W, 'rebuilt_sidecar.csv'); OUTCSV = os.path.join(W, 'sidecar.csv')
     made = {}
+    PARTIAL = os.path.join(os.path.dirname(PATCH['mov']), '.' + os.path.basename(PATCH['mov'])[:-4] + '.partial.mov')   # plain_render's
     def assemble():
-        for x in (PATCH['tpc'], PATCH['mov'], NEWLOG):
-            if os.path.exists(x): fail('left over from an earlier run, remove it first: %s' % x)
+        clear_own_leftovers(W, (PATCH['tpc'], PATCH['mov'], PARTIAL, NEWLOG))
+        own_outputs(W, (PATCH['tpc'], PATCH['mov'], PARTIAL, NEWLOG))
         aj = os.path.join(W, 'assembly.json'); argv = [sys.executable, 'assemble.py', VT, PATCH['tpc'], work]; env = dict(os.environ, ASSEMBLY_JSON=aj)
         if os.path.exists(aj): os.remove(aj)          # only this run's assembly may answer for the file
         rendered = None
@@ -863,8 +906,8 @@ def run(T, ats, joins_d, W, clips=None, placed=()):
                 x, os.path.join(W, 'assemble.json')))
         log('render: %s, made from the assembler\'s stream' % PATCH['mov'])
     else:
-        for x in (PATCH['mov'], NEWLOG):
-            if os.path.exists(x): fail('left over from an earlier run, remove it first: %s' % x)
+        clear_own_leftovers(W, (PATCH['mov'], PARTIAL, NEWLOG))
+        own_outputs(W, (PATCH['mov'], PARTIAL, NEWLOG))
         read_back(PATCH['tpc'], expect, A, PATCH['mov'], NEWLOG, W, FL, LIVE=LIVE)
     hint = lambda e: row_counter(LIVE, int(e['file_from'] / per))            # the live row nearest the fill: which wrap it is in
     jumps = [(e['counter_jump']['after_unit'], e['counter_jump']['to'], e['counter_jump']['ahead'], hint(e)) for e in pl['entries'] if e.get('counter_jump')]
