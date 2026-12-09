@@ -57,7 +57,7 @@
 // adversarial tears; none in realistic fuzz). It can also settle an ambiguous 261 block the wrong way. Declines that are conservative:
 // an insert sharing its window with another held stretch (the vertical interval: most field-1 inserts), a stall running
 // straight into restart padding (never measured), a tear from row 522 into the final padding (no padding after it
-// gives the grid), stalls so far apart that more than UR_MAX_REBUILT_ROWS rows lost in both fields would be rebuilt (rows lost in one field only are rebuilt from the other, a whole field included: 2026-12-08), and a run of two units
+// gives the grid), stalls so far apart that more than UR_MAX_REBUILT_ROWS rows would be rebuilt (past it, since 2026-12-08, a field lost whole is rebuilt from the other when at most UR_MAX_BOTH_LOST rows are lost in both fields and any displaced part was read by a phase check), and a run of two units
 // with stalls before the second unit's place in both (either could have taken its marker).
 #ifndef UNIT_REPAIR_H
 #define UNIT_REPAIR_H
@@ -71,7 +71,8 @@ extern "C" {
 
 #define UR_ROWS 525
 #define UR_MAX_DELTA_BYTES ((long)UNIT_PARSER_VIDEO_LONG_SLACK_BYTES)   // either way; longer runs are not one unit
-#define UR_MAX_REBUILT_ROWS 200                                         // lost rows with no kept other-field line beside them; more is not a repair
+#define UR_MAX_REBUILT_ROWS 200                                         // lost rows; past this only a field lost whole is rebuilt (UR_MAX_BOTH_LOST)
+#define UR_MAX_BOTH_LOST 17                                             // rows lost in both fields at one height, past UR_MAX_REBUILT_ROWS
 
 typedef enum {
     UR_OK = 0,
@@ -80,7 +81,7 @@ typedef enum {
     UR_NO_FILL,             // no Shuttle-written junk: nothing in the bytes says where the error is
     UR_SECOND_EVENT,        // two separate stretches of junk, or a tear left after placing: more than one error
     UR_GRID,                // padding off its grid before the junk, padding disagreeing after it, or the parts would overlap
-    UR_TOO_MUCH_LOST,       // more than UR_MAX_REBUILT_ROWS lost rows with no kept other-field line beside them
+    UR_TOO_MUCH_LOST,       // over UR_MAX_REBUILT_ROWS lost, and more than UR_MAX_BOTH_LOST lost in both fields or a displaced part no check read
     UR_NO_SOURCE,           // a lost row has no intact line in either field to be rebuilt from
     UR_CHECK,               // the placed picture failed a check (line starts, blanking edge, or nothing confirms the phase)
     UR_MARKER,              // a unit marker among the bytes outside the stall: another unit's header, not one unit's fault
@@ -95,7 +96,7 @@ typedef struct {
     unsigned suffix_row;        // rows [suffix_row,525) are wholly displaced
     unsigned rebuilt_rows[2];   // rows rebuilt (wholly or in part) of field 1 (rows 0..261) and field 2 (262..524)
     unsigned rebuilt_same_field, rebuilt_other_field, rebuilt_previous;   // by source
-    unsigned unbridged_rows;    // lost rows with no kept line of the other field beside them (the limit counts these)
+    unsigned unbridged_rows;    // lost rows with no kept line of the other field beside them
     int edge_check;             // the blanking-edge check: displaced part minus the reference, half-samples
 } ur_result;
 

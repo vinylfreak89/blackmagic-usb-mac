@@ -107,6 +107,21 @@ static void expect_status(const char *name, ur_status want){
     printf("  %-36s declined: %s\n", name, ur_status_name(s));
 }
 
+/* A stall from js_row to a raster restart at row R (8-row restart padding), the unit 33,600 bytes long; hidden: a fill-less
+ * 8-byte deletion 10 rows after the restart, which only a phase check on the displaced part can see (review 2026-12-08). */
+static void build_long(int js_row, int R, int hidden){
+    static const uint8_t f1[4] = {0xaf, 0x8c, 0x00, 0x08};
+    make_unit(orig, 0, 0); n = 0;
+    size_t p = HB + (size_t)js_row * L + 20, b0 = HB + (size_t)R * L - 1982;
+    put(orig, p); fill_word(f1, 113920);
+    zeros((size_t)((long)(U + 33600) - (long)n - (long)(U - b0) + (hidden ? 8 : 0)));
+    size_t t = n, at = HB + (size_t)(R + 10) * L + 700;
+    if (!hidden) put(orig + b0, U - b0);
+    else { put(orig + b0, at - b0); put(orig + at + 8, U - at - 8); put(orig + HB + 100 * L, 8); }
+    for (int k = R; k <= R + 7; k++){ uint8_t *w = odd + t + 1982 + (size_t)(k - R) * L; for (int i = 0; i < L; i += 2){ w[i] = 0x80; w[i + 1] = 0x10; } }
+    for (int k = 523; k <= 524; k++){ uint8_t *w = odd + t + 1982 + (size_t)(k - R) * L; memcpy(w, orig + HB + 400 * L, L); }
+}
+
 int main(void){
     static const uint8_t filler1[4] = {0xaf, 0x8c, 0x00, 0x08}, filler2[4] = {0xa0, 0xad, 0x00, 0x08};
     size_t p, q;
@@ -284,6 +299,10 @@ int main(void){
     make_unit(orig, 0, 0); n = 0; p = HB + 30 * L;
     put(orig, p); fill_word(filler1, U + 20000 - p);
     expect_status("stall from row 30 to the end", UR_TOO_MUCH_LOST);
+    build_long(100, 370, 1);                                    // no rows in place beside the displaced part, no previous unit
+    expect_status("stall 100->370, hidden 8 bytes, no prev", UR_TOO_MUCH_LOST);
+    build_long(60, 400, 0);                                     // 167 rows lost in both fields: not invented
+    expect_status("stall 60->400, no previous", UR_TOO_MUCH_LOST);
 
     no_blank = 1;                                               // picture to the window's left edge: no line starts on blanking
     make_unit(orig, 0, 0); n = 0; p = HB + 220 * L + 950;

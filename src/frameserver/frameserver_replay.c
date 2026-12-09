@@ -85,10 +85,10 @@ static void log_unit(void *ctx, const unit_video_observation *u, int host_lost){
 /* FS_REPAIR: one line per unit the Shuttle sent at the wrong length, put back or declined (unit_repair.h). */
 static void on_repair(void *ctx, const unit_video_observation *u, const ur_result *r){
     (void)ctx;
-    fprintf(stderr, "repair: counter %llu (%u) delta %+ld %s: grid %+d bytes, %ld bytes lost, rows 0-%u in place, %u-524 displaced, rebuilt %u+%u (same field %u, other field %u, previous unit %u), edge check %+d half-samples\n",
+    fprintf(stderr, "repair: counter %llu (%u) delta %+ld %s: grid %+d bytes, %ld bytes lost, rows 0-%u in place, %u-524 displaced, rebuilt %u+%u (same field %u, other field %u, previous unit %u), edge check %+d half-samples, %u rows lost in both fields\n",
             (unsigned long long)u->counter_extended, u->counter16, r->delta, ur_status_name(r->status), r->grid_offset, r->lost_bytes,
             r->prefix_rows ? r->prefix_rows - 1 : 0, r->suffix_row, r->rebuilt_rows[0], r->rebuilt_rows[1],
-            r->rebuilt_same_field, r->rebuilt_other_field, r->rebuilt_previous, r->edge_check);
+            r->rebuilt_same_field, r->rebuilt_other_field, r->rebuilt_previous, r->edge_check, r->unbridged_rows);
 }
 int main(int argc, char **argv){
     ge_config geometry=ge_default_config();
