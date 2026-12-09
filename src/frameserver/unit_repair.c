@@ -447,7 +447,7 @@ ur_status ur_repair(const uint8_t *unit, size_t count, const uint8_t *previous, 
     #undef MARK_LOST
     uint8_t *rows = out + H;
     unsigned char kept[UR_ROWS], have[UR_ROWS], wait[UR_ROWS];
-    int lost_rows = 0;
+    int lost_rows = 0, big_loss = 0, phase_read = 0;
     for (int k = 0; k < UR_ROWS; k++){
         if (padding_row(k)){
             for (unsigned i = 0; i < L; i += 2){ rows[(size_t)k * L + i] = 0x80; rows[(size_t)k * L + i + 1] = 0x10; }
@@ -456,7 +456,29 @@ ur_status ur_repair(const uint8_t *unit, size_t count, const uint8_t *previous, 
         kept[k] = lost_hi[k] <= lost_lo[k]; have[k] = kept[k]; lost_rows += !kept[k];
         if (!kept[k]){ lost_lo[k] &= (unsigned short)~3u; lost_hi[k] = (unsigned short)((lost_hi[k] + 3u) & ~3u); }   // whole UYVY pairs
     }
-    if (lost_rows > UR_MAX_REBUILT_ROWS){ st = UR_TOO_MUCH_LOST; goto done; }
+    /* The limit counts only lost rows with no line of the other field kept beside them. A lost row across from kept lines
+     * of the other field is rebuilt from them (step 5, pass 1), as a whole field lost is from the field that arrived: the
+     * frame is then that field, shown as a bob, which beats a no-picture slot (owner, 2026-12-08: a stall that took one
+     * field of each of two frames at 7:18 of one tape, the other field of each whole, was declined at 253 and 214 rows). */
+    {
+        int unbridged = 0;
+        for (int k = 0; k < UR_ROWS; k++){
+            if (kept[k] || padding_row(k)) continue;
+            int o1 = k < F2 ? k + 262 : k - 263, o2 = k < F2 ? k + 263 : k - 262;
+            int ap = row_kind(k);                                 // the same test as step 5's pass 1: a line of its kind
+            int b1 = o1 >= 0 && o1 < UR_ROWS && (k < F2 ? o1 >= F2 : o1 < F2) && kept[o1] && !padding_row(o1) && row_kind(o1) == ap;
+            int b2 = o2 >= 0 && o2 < UR_ROWS && (k < F2 ? o2 >= F2 : o2 < F2) && kept[o2] && !padding_row(o2) && row_kind(o2) == ap;
+            unbridged += !(b1 || b2);
+        }
+        r.unbridged_rows = (unsigned)unbridged;
+        /* Past the old limit only a lost field rebuilt from the one that arrived: rows lost in both fields at one height no
+         * more than the old regime allowed (one stall within 200 rows lost both only under restart padding, 8 + 9 rows),
+         * and, below, only a unit whose displaced part a phase check actually read (review 2026-12-08: with no previous
+         * unit and no rows in place beside the displaced ones, a stall 100 -> 370 with a hidden 8-byte deletion published
+         * 137 rows 4 samples off). */
+        big_loss = lost_rows > UR_MAX_REBUILT_ROWS;
+        if (big_loss && unbridged > UR_MAX_BOTH_LOST){ st = UR_TOO_MUCH_LOST; goto done; }
+    }
 
     /* 4. Checks on what the bytes placed (never used to place anything; any failure declines). Every picture row kept
      *    must start on the tape's blanking (a few rows may not: deck flags, edits; three in a row may not), the part
@@ -502,6 +524,7 @@ ur_status ur_repair(const uint8_t *unit, size_t count, const uint8_t *previous, 
             }
         }
         if (nd >= 20){
+            phase_read = 1;
             for (int i = 1; i < nd; i++) for (int j = i; j > 0 && d[j - 1] > d[j]; j--){ int t = d[j]; d[j] = d[j - 1]; d[j - 1] = t; }
             r.edge_check = d[nd / 2];
             if (d[nd / 2] > 2 || d[nd / 2] < -2){ st = UR_CHECK; goto done; }   // half-samples: more than a sample apart
@@ -523,6 +546,7 @@ ur_status ur_repair(const uint8_t *unit, size_t count, const uint8_t *previous, 
                     cnt[side]++;
                 }
                 if (cnt[0] >= 20 && cnt[1] >= 20){
+                    phase_read = 1;
                     int bi[2] = {0, 0};
                     for (int sd = 0; sd < 2; sd++) for (int i = 1; i < 17; i++) if (acc[sd][i] < acc[sd][bi[sd]]) bi[sd] = i;
                     r.edge_check = 2 * (bi[1] - bi[0]);
@@ -530,6 +554,12 @@ ur_status ur_repair(const uint8_t *unit, size_t count, const uint8_t *previous, 
                 }
             }
         }
+        /* Displaced and in place both, past the old limit: a phase check must have read the displaced part (the old limit
+         * left rows in place beside it for the cross-field checks). A unit stalled from its top (7 rows or fewer in place:
+         * the top padding) has nothing in place and stands on its bytes, as it always did under the limit (the comment on
+         * the motion check above). Conservative where the rows in place are only vertical-interval lines, or the displaced
+         * part is too short for a check to reach 20 rows: those are declined (review 2026-12-09). */
+        if (big_loss && r.suffix_row < UR_ROWS && r.prefix_rows > 7 && !phase_read){ st = UR_TOO_MUCH_LOST; goto done; }
         if (tear_left(rows, kept)){ st = UR_SECOND_EVENT; goto done; }
         /* Every row against the other field's line beside it, whole frame (the vertical interval and head-switch rows
          * the tear check leaves out included): a block of rows put a whole stretch of samples sideways, as removing the

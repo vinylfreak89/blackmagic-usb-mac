@@ -107,6 +107,21 @@ static void expect_status(const char *name, ur_status want){
     printf("  %-36s declined: %s\n", name, ur_status_name(s));
 }
 
+/* A stall from js_row to a raster restart at row R (8-row restart padding), the unit 33,600 bytes long; hidden: a fill-less
+ * 8-byte deletion 10 rows after the restart, which only a phase check on the displaced part can see (review 2026-12-08). */
+static void build_long(int js_row, int R, int hidden){
+    static const uint8_t f1[4] = {0xaf, 0x8c, 0x00, 0x08};
+    make_unit(orig, 0, 0); n = 0;
+    size_t p = HB + (size_t)js_row * L + 20, b0 = HB + (size_t)R * L - 1982;
+    put(orig, p); fill_word(f1, 113920);
+    zeros((size_t)((long)(U + 33600) - (long)n - (long)(U - b0) + (hidden ? 8 : 0)));
+    size_t t = n, at = HB + (size_t)(R + 10) * L + 700;
+    if (!hidden) put(orig + b0, U - b0);
+    else { put(orig + b0, at - b0); put(orig + at + 8, U - at - 8); put(orig + HB + 100 * L, 8); }
+    for (int k = R; k <= R + 7; k++){ uint8_t *w = odd + t + 1982 + (size_t)(k - R) * L; for (int i = 0; i < L; i += 2){ w[i] = 0x80; w[i + 1] = 0x10; } }
+    for (int k = 523; k <= 524; k++){ uint8_t *w = odd + t + 1982 + (size_t)(k - R) * L; memcpy(w, orig + HB + 400 * L, L); }
+}
+
 int main(void){
     static const uint8_t filler1[4] = {0xaf, 0x8c, 0x00, 0x08}, filler2[4] = {0xa0, 0xad, 0x00, 0x08};
     size_t p, q;
@@ -274,6 +289,32 @@ int main(void){
     { ur_result r = expect_ok("stall to the unit's end (+)", NULL, 125, 400, 524, 12); CHECK(r.lost_bytes == (long)(U - p), "to end: lost %ld", r.lost_bytes); }
     make_unit(orig, 0, 0); n = 0; p = HB + 510 * L; put(orig, p); zeros(148);
     expect_ok("stall to the unit's end (-)", NULL, 15, 510, 524, 12);
+    /* A whole field lost, the other whole (7:18 of one tape, 2026-12-08: 253 and 214 rows, declined until then): every lost
+     * row has the other field's lines beside it, and the frame is that field as a bob. Lost in both fields at the same
+     * heights, more than UR_MAX_REBUILT_ROWS rows, is still declined. */
+    make_unit(orig, 0, 0); n = 0; p = HB + 270 * L;
+    put(orig, p); fill_word(filler1, U + 20000 - p);
+    { ur_result r = expect_ok("field 2 lost whole, field 1 whole", NULL, 255, 270, 524, 12);
+      CHECK(r.rebuilt_other_field >= 240 && r.unbridged_rows == 0, "field 2 lost: rebuilt from the other field %u, unbridged %u", r.rebuilt_other_field, r.unbridged_rows); }
+    make_unit(orig, 0, 0); n = 0; p = HB + 30 * L;
+    put(orig, p); fill_word(filler1, U + 20000 - p);
+    expect_status("stall from row 30 to the end", UR_TOO_MUCH_LOST);
+    build_long(100, 370, 1);                                    // no rows in place beside the displaced part, no previous unit
+    expect_status("stall 100->370, hidden 8 bytes, no prev", UR_TOO_MUCH_LOST);
+    build_long(60, 400, 0);                                     // 167 rows lost in both fields: not invented
+    expect_status("stall 60->400, no previous", UR_TOO_MUCH_LOST);
+    /* Rows in place above a displaced part, no rows lost in both fields: only the phase check can see the hidden 8 bytes
+     * (without it 411 rows were published 4 samples off). No previous unit, nothing reads the phase: declined. With one, the
+     * motion check reads it: the hidden deletion is caught, the clean unit published (review 2026-12-09). */
+    build_long(100, 350, 1);
+    expect_status("stall 100->350, hidden 8 bytes, no prev", UR_TOO_MUCH_LOST);
+    { ur_result r; ur_status s = ur_repair(odd, n, orig, out, &r);
+      CHECK(s != UR_OK, "stall 100->350, hidden 8 bytes, prev: published (%s)", ur_status_name(s));
+      printf("  %-36s declined: %s\n", "stall 100->350, hidden 8 bytes, prev", ur_status_name(s)); }
+    build_long(100, 350, 0);
+    { ur_result r; ur_status s = ur_repair(odd, n, orig, out, &r);
+      CHECK(s == UR_OK && r.unbridged_rows == 0, "stall 100->350, prev: status %s, unbridged %u", ur_status_name(s), r.unbridged_rows);
+      printf("  %-36s %s: grid %+d, unbridged %u\n", "stall 100->350, prev", ur_status_name(s), r.grid_offset, r.unbridged_rows); }
 
     no_blank = 1;                                               // picture to the window's left edge: no line starts on blanking
     make_unit(orig, 0, 0); n = 0; p = HB + 220 * L + 950;
