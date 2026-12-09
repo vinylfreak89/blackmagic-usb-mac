@@ -57,7 +57,7 @@
 // adversarial tears; none in realistic fuzz). It can also settle an ambiguous 261 block the wrong way. Declines that are conservative:
 // an insert sharing its window with another held stretch (the vertical interval: most field-1 inserts), a stall running
 // straight into restart padding (never measured), a tear from row 522 into the final padding (no padding after it
-// gives the grid), stalls so far apart that more than UR_MAX_REBUILT_ROWS rows would be rebuilt (past it, since 2026-12-08, a field lost whole is rebuilt from the other when at most UR_MAX_BOTH_LOST rows are lost in both fields and any displaced part was read by a phase check), and a run of two units
+// gives the grid), stalls so far apart that more than UR_MAX_REBUILT_ROWS rows would be rebuilt (past it, since 2026-12-08, a field lost whole is rebuilt from the other when at most UR_MAX_BOTH_LOST rows are lost in both fields and, where rows sit in place above a displaced part, a phase check read it; a unit stalled from its top stands on its bytes), and a run of two units
 // with stalls before the second unit's place in both (either could have taken its marker).
 #ifndef UNIT_REPAIR_H
 #define UNIT_REPAIR_H
@@ -81,7 +81,7 @@ typedef enum {
     UR_NO_FILL,             // no Shuttle-written junk: nothing in the bytes says where the error is
     UR_SECOND_EVENT,        // two separate stretches of junk, or a tear left after placing: more than one error
     UR_GRID,                // padding off its grid before the junk, padding disagreeing after it, or the parts would overlap
-    UR_TOO_MUCH_LOST,       // over UR_MAX_REBUILT_ROWS lost, and more than UR_MAX_BOTH_LOST lost in both fields or a displaced part no check read
+    UR_TOO_MUCH_LOST,       // over UR_MAX_REBUILT_ROWS lost, and more than UR_MAX_BOTH_LOST lost in both fields, or rows in place above a displaced part no check read
     UR_NO_SOURCE,           // a lost row has no intact line in either field to be rebuilt from
     UR_CHECK,               // the placed picture failed a check (line starts, blanking edge, or nothing confirms the phase)
     UR_MARKER,              // a unit marker among the bytes outside the stall: another unit's header, not one unit's fault
