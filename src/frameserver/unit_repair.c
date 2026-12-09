@@ -553,7 +553,10 @@ ur_status ur_repair(const uint8_t *unit, size_t count, const uint8_t *previous, 
                 }
             }
         }
-        if (big_loss && r.suffix_row < UR_ROWS && !phase_read){ st = UR_TOO_MUCH_LOST; goto done; }   // displaced, unverified
+        /* Displaced and in place both, past the old limit: a phase check must have read the displaced part (the old limit
+         * left rows in place beside it for the cross-field checks). A unit stalled from its top has nothing in place and
+         * stands on its bytes, as it always did under the limit (the comment on the motion check above). */
+        if (big_loss && r.suffix_row < UR_ROWS && r.prefix_rows > 7 && !phase_read){ st = UR_TOO_MUCH_LOST; goto done; }
         if (tear_left(rows, kept)){ st = UR_SECOND_EVENT; goto done; }
         /* Every row against the other field's line beside it, whole frame (the vertical interval and head-switch rows
          * the tear check leaves out included): a block of rows put a whole stretch of samples sideways, as removing the
