@@ -303,6 +303,18 @@ int main(void){
     expect_status("stall 100->370, hidden 8 bytes, no prev", UR_TOO_MUCH_LOST);
     build_long(60, 400, 0);                                     // 167 rows lost in both fields: not invented
     expect_status("stall 60->400, no previous", UR_TOO_MUCH_LOST);
+    /* Rows in place above a displaced part, no rows lost in both fields: only the phase check can see the hidden 8 bytes
+     * (without it 411 rows were published 4 samples off). No previous unit, nothing reads the phase: declined. With one, the
+     * motion check reads it: the hidden deletion is caught, the clean unit published (review 2026-12-09). */
+    build_long(100, 350, 1);
+    expect_status("stall 100->350, hidden 8 bytes, no prev", UR_TOO_MUCH_LOST);
+    { ur_result r; ur_status s = ur_repair(odd, n, orig, out, &r);
+      CHECK(s != UR_OK, "stall 100->350, hidden 8 bytes, prev: published (%s)", ur_status_name(s));
+      printf("  %-36s declined: %s\n", "stall 100->350, hidden 8 bytes, prev", ur_status_name(s)); }
+    build_long(100, 350, 0);
+    { ur_result r; ur_status s = ur_repair(odd, n, orig, out, &r);
+      CHECK(s == UR_OK && r.unbridged_rows == 0, "stall 100->350, prev: status %s, unbridged %u", ur_status_name(s), r.unbridged_rows);
+      printf("  %-36s %s: grid %+d, unbridged %u\n", "stall 100->350, prev", ur_status_name(s), r.grid_offset, r.unbridged_rows); }
 
     no_blank = 1;                                               // picture to the window's left edge: no line starts on blanking
     make_unit(orig, 0, 0); n = 0; p = HB + 220 * L + 950;
