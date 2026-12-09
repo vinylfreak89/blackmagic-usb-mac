@@ -274,6 +274,16 @@ int main(void){
     { ur_result r = expect_ok("stall to the unit's end (+)", NULL, 125, 400, 524, 12); CHECK(r.lost_bytes == (long)(U - p), "to end: lost %ld", r.lost_bytes); }
     make_unit(orig, 0, 0); n = 0; p = HB + 510 * L; put(orig, p); zeros(148);
     expect_ok("stall to the unit's end (-)", NULL, 15, 510, 524, 12);
+    /* A whole field lost, the other whole (7:18 of one tape, 2026-12-08: 253 and 214 rows, declined until then): every lost
+     * row has the other field's lines beside it, and the frame is that field as a bob. Lost in both fields at the same
+     * heights, more than UR_MAX_REBUILT_ROWS rows, is still declined. */
+    make_unit(orig, 0, 0); n = 0; p = HB + 270 * L;
+    put(orig, p); fill_word(filler1, U + 20000 - p);
+    { ur_result r = expect_ok("field 2 lost whole, field 1 whole", NULL, 255, 270, 524, 12);
+      CHECK(r.rebuilt_other_field >= 240 && r.unbridged_rows == 0, "field 2 lost: rebuilt from the other field %u, unbridged %u", r.rebuilt_other_field, r.unbridged_rows); }
+    make_unit(orig, 0, 0); n = 0; p = HB + 30 * L;
+    put(orig, p); fill_word(filler1, U + 20000 - p);
+    expect_status("stall from row 30 to the end", UR_TOO_MUCH_LOST);
 
     no_blank = 1;                                               // picture to the window's left edge: no line starts on blanking
     make_unit(orig, 0, 0); n = 0; p = HB + 220 * L + 950;
