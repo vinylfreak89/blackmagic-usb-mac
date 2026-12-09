@@ -2,9 +2,11 @@
 """Tests analyze_render.py on a synthetic capture, against plain_render.sh run over the whole capture. No captured media.
 
 The capture: N unit periods, audio and video packets interleaved as the device sends them. Three stretches carry the
-Shuttle's no-signal (0x0800) units, numbered on their own, the audio running on, in four stretches: A (30 units) and D (20)
-are replayed and longer than the relay holds across, so blue; B (8 units) is held across the lock loss; C (100 units) is
-longer than SKIP (lowered to 80, with LEAD 40), so it is not copied and is timed from the sidecar. Every period carries one audio resync. Its sidecar is its own replay, as the live
+Shuttle's no-signal (0x0800) units, numbered on their own, the audio running on, in six stretches (LEAD lowered to 20, SKIP
+to 40): S (30 units) opens the capture, longer than LEAD, so the render's start is past the first window LEAD would give;
+A (30) and D (20) are replayed and longer than the relay holds across, so blue; B (8) is held across the lock loss; C (60)
+is longer than SKIP, so it is not copied and its blue runs from the frame before it to the frame after it; E (60) runs to
+the end, so the render ends before it and nothing is blue there. Every period carries one audio resync. Its sidecar is its own replay, as the live
 sidecar is the plugin's.
 
 The answer is plain_render.sh itself on the whole capture (PLAIN_RENDER_NO_ENCODE=1: the same replay and relay, no encoder):
@@ -20,13 +22,13 @@ spec = importlib.util.spec_from_file_location('fixture', root / 'src/unit_parser
 fx = importlib.util.module_from_spec(spec); spec.loader.exec_module(fx)
 REPLAY = root / 'src/frameserver/frameserver_replay'
 PLAIN = root / 'scripts/plain_render/plain_render.sh'; TOOL = root / 'scripts/plain_render/analyze_render.py'
-N = 600
-NOSIG = [(100, 130), (215, 223), (305, 325), (410, 510)]   # [start, end) periods of no-signal units: A, B, D, C
+N = 500
+NOSIG = [(0, 30), (85, 115), (170, 178), (235, 255), (315, 375), (440, 500)]   # [start, end): S, A, B, D, C, E
 SLOT, TICKS = 8008, 240000
 SAMPLES = [1602 if p % 5 in (0, 2, 4) else 1601 for p in range(N)]
 START = [sum(SAMPLES[:p]) for p in range(N + 1)]
 RASTER = bytes((128, 16)) * ((fx.UNIT_BYTES - fx.HEADER_BYTES) // 2)
-ENV = dict(os.environ, ANALYZE_RENDER_LEAD='40', ANALYZE_RENDER_SKIP='80')
+ENV = dict(os.environ, ANALYZE_RENDER_LEAD='20', ANALYZE_RENDER_SKIP='40')
 
 def nosig(p): return any(a <= p < b for a, b in NOSIG)
 def header(counter, fmt): return b'\x00\x00\xff\xff' + counter.to_bytes(2, 'little') + fmt.to_bytes(2, 'little') + bytes(40)
@@ -68,31 +70,33 @@ with tempfile.TemporaryDirectory(prefix='analyze-render-test-', dir='/private/tm
     assert 'ALL DONE' in r.stdout and not out.exists() and not (d / '.out.partial.mov').exists(), r.stdout[-800:]
     want = json.load(open(pw / 'schedule.json'))
     wf, wl = runs(want, 'fill_runs'), runs(want, 'lock_runs')
-    assert [n for _, n in wf] == [30, 20, 100] and [n for _, n in wl] == [8], (wf, wl)    # the fixture does what it is meant to
+    assert [n for _, n in wf] == [30, 20, 60] and [n for _, n in wl] == [8], (wf, wl)    # the fixture does what it is meant to
 
     # the whole capture
     r = run([sys.executable, TOOL, cap, '--work', d / 'w1', '--report', d / 'r1.json'], env=ENV)
     rep = json.load(open(d / 'r1.json'))
-    assert rep['failed'] == 0 and len(rep['stretches']) == 4, r.stdout[-3000:]
+    assert rep['failed'] == 0 and len(rep['stretches']) == 6, r.stdout[-3000:]
     got_f = [(x['at'], x['slots']) for s in rep['stretches'] for x in s['fill']]
     got_l = [(x['at'], x['slots']) for s in rep['stretches'] for x in s['lock_holds']]
     same_runs(got_f, wf, 'fill'); same_runs(got_l, wl, 'lock-loss holds')
     assert sum(s['held_single'] for s in rep['stretches']) == want['held'], (rep, want['held'])
     skipped = [any('not replayed' in x.get('note', '') for x in s['fill']) for s in rep['stretches']]
-    assert skipped == [False, False, False, True], skipped       # C not copied; A, B and D replayed
+    assert skipped == [False, False, False, False, True, False], skipped    # C not copied; S, A, B, D replayed; E has no fill
+    assert any('render ends there' in x for x in rep['stretches'][5]['notes']) and not rep['stretches'][5]['fill'], rep['stretches'][5]
+    assert any('before the first picture unit' in x for x in rep['stretches'][0]['notes']), rep['stretches'][0]
     assert 'BLUE' in r.stdout and 'blue in 3 places' in r.stdout, r.stdout[-2000:]
 
     # live: the sidecar stops inside C (A, B and D as before)
     lines = open(sc).read().split('\n')
     hdr = next(i for i, l in enumerate(lines) if not l.startswith('#'))
     live = d / 'synth.mov.registration.csv.partial-test'
-    open(live, 'w').write('\n'.join(lines[:hdr + 1 + 460]) + '\n' + lines[hdr + 461][:20])   # 460 rows and half a row
+    open(live, 'w').write('\n'.join(lines[:hdr + 1 + 345]) + '\n' + lines[hdr + 346][:20])   # 345 rows and half a row
     r = run([sys.executable, TOOL, cap, '--sidecar', live, '--work', d / 'w2', '--report', d / 'r2.json'], env=ENV)
     rep2 = json.load(open(d / 'r2.json'))
-    assert rep2['live'] and rep2['failed'] == 0 and len(rep2['stretches']) == 4, r.stdout[-3000:]
-    assert rep2['stretches'][3].get('pending'), rep2['stretches'][3]
-    same_runs([(x['at'], x['slots']) for s in rep2['stretches'][:3] for x in s['fill']], wf[:2], 'live fill')
-    same_runs([(x['at'], x['slots']) for s in rep2['stretches'][:3] for x in s['lock_holds']], wl, 'live lock-loss holds')
+    assert rep2['live'] and rep2['failed'] == 0 and len(rep2['stretches']) == 5, r.stdout[-3000:]
+    assert rep2['stretches'][4].get('pending'), rep2['stretches'][4]
+    same_runs([(x['at'], x['slots']) for s in rep2['stretches'][:4] for x in s['fill']], wf[:2], 'live fill')
+    same_runs([(x['at'], x['slots']) for s in rep2['stretches'][:4] for x in s['lock_holds']], wl, 'live lock-loss holds')
     for w in ('w1', 'w2'):                                # windows are deleted once read
         assert not [p for p in (d / w).iterdir() if p.is_dir()], list((d / w).iterdir())
 print('test_analyze_render: OK')

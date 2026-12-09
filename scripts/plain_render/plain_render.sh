@@ -118,9 +118,12 @@ else FL=$(python3 "$HERE/measure_first_line.py" "$SRC" "$D" 2>"$D/first_line.log
 python3 "$HERE/audio_relay.py" "$D" "$D/a.fifo" 2>"$D/audio_relay.log" & AP=$!
 if [ "$NOENC" = 1 ]; then
   # no encoder: the audio and the relay's frames are read and discarded; the relay's own exit status stands for the encoder's
-  { cat "$D/a.fifo" > /dev/null & CP=$!; python3 "$HERE/relay.py" "$D/v.fifo" "$D/timing.csv" "$LOST" 2>"$D/relay.log" > /dev/null; r=$?; wait $CP; exit $r; } & PL=$!
+  { cat "$D/a.fifo" > /dev/null & CP=$!; python3 "$HERE/relay.py" "$D/v.fifo" "$D/timing.csv" "$LOST" 2>"$D/relay.log" > /dev/null; r=$?
+    touch "$D/relay.ended"; wait $CP; exit $r; } & PL=$!
 else
-python3 "$HERE/relay.py" "$D/v.fifo" "$D/timing.csv" "$LOST" 2>"$D/relay.log" | ffmpeg -hide_banner -loglevel warning -nostdin \
+# relay.ended: made when the relay's process exits, however it exits (killed included), so audio_relay.py, waiting for the
+# relay's a0.json, can tell a relay still placing its first frame from one that never will
+{ python3 "$HERE/relay.py" "$D/v.fifo" "$D/timing.csv" "$LOST" 2>"$D/relay.log"; touch "$D/relay.ended"; } | ffmpeg -hide_banner -loglevel warning -nostdin \
   -thread_queue_size 64 -f rawvideo -pix_fmt uyvy422 -s 720x480 -r 30000/1001 -i pipe:0 \
   -thread_queue_size 4096 -f s24le -ar 48000 -ac 2 -i "$D/a.fifo" \
   -map 0:v -map 1:a \
@@ -175,7 +178,8 @@ except OSError: pass' "$D/a.fifo"
 wait $AP; ARC=$?; rm -f "$D/v.fifo" "$D/a.fifo"; date
 echo "replay exit $RC, encode exit $FRC, audio exit $ARC${FP:+, filter exit $FLC}"; grep -E "video obs|published|audio|skipped|failed|put back|^repair:" "$D/replay.log"; cat "$D/relay.log" "$D/audio_relay.log"
 if [ "$CRC" != 0 ]; then echo "CHECKED READ FAILED (exit $CRC): the capture was not proven intact; see $D/checked_read.log and $D/checked_read.json. Render not finished."; exit 1; fi
-if [ $RC -ne 0 ] || [ $FRC -ne 0 ] || [ $ARC -ne 0 ] || [ "$FLC" != 0 ]; then echo "RENDER FAILED: logs in $D, the unfinished render kept at $PART"; exit 1; fi
+if [ $RC -ne 0 ] || [ $FRC -ne 0 ] || [ $ARC -ne 0 ] || [ "$FLC" != 0 ]; then
+  if [ "$NOENC" = 1 ]; then echo "FAILED (no encode): logs in $D"; else echo "RENDER FAILED: logs in $D, the unfinished render kept at $PART"; fi; exit 1; fi
 if [ "$NOENC" = 1 ]; then echo "NO ENCODE: nothing written (PLAIN_RENDER_NO_ENCODE=1); logs in $D"; date; echo ALL DONE; return 0; fi
 python3 "$HERE/finish.py" "$D" "$PART" "$OUT" || { echo "RENDER FAILED: logs in $D, the unfinished render kept at $PART"; exit 1; }
 [ -z "${3:-}" ] && rm -rf "$D"

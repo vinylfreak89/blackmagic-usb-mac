@@ -17,7 +17,7 @@ Reads D/timing.csv (its A lines) and D/a.s24 as the replay writes them, waiting 
 D itself, whose change wakes it the moment a0.json or replay.done appears; a 1 s ceiling only covers a missed event. The
 replay's exit (D/replay.done) ends the stream. Writes D/audio.json: samples
 written, silence inserted (counter, samples), discontinuities, re-anchors earlier than the audio. Exit 3 if the relay ended
-(D/relay.ended) without placing a frame, or the replay ended without the files the log promised. The replay's exit alone
+(D/relay.ended, which plain_render.sh makes when the relay's process exits, however it exits) without placing a frame, or the replay ended without the files the log promised. The replay's exit alone
 does not end the wait for a0.json: the relay places its first frame from the log, which the replay can finish flushing as it
 exits, so a short input once failed here with its frames still being placed (2026-12-09, a 40-unit window)."""
 import json, os, select, sys

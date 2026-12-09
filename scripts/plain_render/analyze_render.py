@@ -11,12 +11,14 @@ itself with PLAIN_RENDER_NO_ENCODE=1 (the same replay, settings, relay and lost-
 
   1. The sidecar (CSV, default NAME.mov.registration.csv beside the capture; a live sidecar still being written is read up
      to its last whole row) names the damaged rows: anything not published as a whole picture unit, ring drops, and audio
-     steps. Rows closer than GAP rows make one stretch; each stretch gets LEAD rows of picture on both sides (GAP is twice
-     LEAD, so no two stretches share a window).
+     steps. Rows closer than GAP rows make one stretch; each stretch gets LEAD rows of picture on both sides (GAP is 2.5
+     LEAD, so no two stretches share a window, with the LEAD/4 rows a window may reach past its own).
   2. A run of more than SKIP rows that can carry no picture (no-signal or other-format units, host loss) is not copied: the
      relay has no frame to place there and holds across at most 15 empty slots, so all of it is fill. Its edges are run like
-     any stretch; the blue between them is timed by the picture units on either side. SKIP only saves reading; it changes
-     no answer.
+     any stretch, ending inside the run (SKIP >= 2 LEAD); the blue between them runs from the last frame the window before
+     it placed to the first the window after it placed (so units beside the run that the render declines are counted). A
+     run with no picture after it ends the render there; one with none before it is before the render's start. SKIP only
+     saves reading; it changes no answer.
   3. Each window of the capture is found from the sidecar's rows per byte and checked by replaying it: the replay's
      observations are matched to the sidecar's (the method capture_truncate uses), and the window is re-aimed until it
      covers the stretch with its lead-in. On a capture still being recorded, a stretch whose window is not written yet is
@@ -28,7 +30,7 @@ The first picture line is set to 21,284 for these runs: it only chooses the crop
 Prints the report and writes it as JSON with --report. Exit 0 when every stretch was analysed (pending ones included);
 1 when a window could not be analysed (named in the report); 2 on a refusal before any analysis.
 """
-import argparse, csv, json, os, re, resource, shutil, subprocess, sys, time
+import argparse, csv, json, os, re, resource, shutil, signal, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__)); REPO = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, os.path.join(REPO, 'experiments')); sys.path.insert(0, os.path.join(REPO, 'scripts'))
@@ -37,7 +39,8 @@ import capture_truncate as ct           # where / read_rows / obs / copy_window 
 
 TICKS, SLOT = 240000, 8008               # audio-clock ticks per second, and per frame slot (1001/30000 s)
 LEAD = int(os.environ.get('ANALYZE_RENDER_LEAD', 150))   # rows of picture on each side of a stretch (~5 s): the replay and relay settle
-GAP = 2 * LEAD                           # rows: damaged rows closer than this make one stretch, so windows never overlap
+GAP = 2 * LEAD + LEAD // 2               # rows: damaged rows closer than this make one stretch, so windows never overlap
+                                         # (each may reach LEAD/4 rows past its own: analyse_window)
 SKIP = int(os.environ.get('ANALYZE_RENDER_SKIP', 900))   # rows: a longer run that can carry no picture is not copied (~30 s)
 # (the two environment variables are for the test's small synthetic capture only)
 MAX_RSS = 3 << 30                        # bytes: the report stops rather than grow past this
@@ -143,23 +146,28 @@ def run_window(src, sc_path, a, b, wd):
     """copy bytes a..b (record-aligned at a) of src into wd, run plain_render.sh on it with no encoder; returns the work
     folder's paths, or raises with the reason"""
     if os.path.exists(wd): shutil.rmtree(wd)
-    os.makedirs(wd); win = os.path.join(wd, 'window.tpc')
-    ct.copy_window(src, a, b, win)
-    ends = ct.record_ends(win)
-    if not ends: raise Refused('the window holds no whole record')
-    os.truncate(win, ends[-1])
-    dlog = os.path.join(wd, 'decisions.csv'); pw = os.path.join(wd, 'render')
-    env = dict(os.environ, PLAIN_RENDER_NO_ENCODE='1', PLAIN_RENDER_SIDECAR=sc_path, PLAIN_RENDER_FIRST_LINE='21,284',
-               PLAIN_RENDER_DECISION_LOG=dlog, PLAIN_RENDER_CHECKED_READ='0')
-    r = subprocess.run(['/bin/bash', os.path.join(HERE, 'plain_render.sh'), win, '/dev/null', pw], env=env,
-                       capture_output=True, text=True, timeout=3600)
-    open(os.path.join(wd, 'plain_render.log'), 'w').write(r.stdout + r.stderr)
-    os.remove(win)
-    for x in ('v.fifo', 'a.fifo', 'a.s24'):
-        try: os.remove(os.path.join(pw, x))
-        except FileNotFoundError: pass
-    if r.returncode != 0 or 'ALL DONE' not in r.stdout:
-        raise Refused('plain_render.sh failed on the window (exit %d): %s' % (r.returncode, (r.stdout + r.stderr).strip()[-400:]))
+    os.makedirs(wd); win = os.path.join(wd, 'window.tpc'); pw = os.path.join(wd, 'render')
+    try:
+        ct.copy_window(src, a, b, win)
+        ends = ct.record_ends(win)
+        if not ends: raise Refused('the window holds no whole record')
+        os.truncate(win, ends[-1])
+        dlog = os.path.join(wd, 'decisions.csv')
+        env = dict(os.environ, PLAIN_RENDER_NO_ENCODE='1', PLAIN_RENDER_SIDECAR=sc_path, PLAIN_RENDER_FIRST_LINE='21,284',
+                   PLAIN_RENDER_DECISION_LOG=dlog, PLAIN_RENDER_CHECKED_READ='0')
+        # its own process group: on a timeout the replay, relays and readers under it go too, not only bash
+        p = subprocess.Popen(['/bin/bash', os.path.join(HERE, 'plain_render.sh'), win, '/dev/null', pw], env=env, text=True,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+        try: text = p.communicate(timeout=3600)[0]
+        except subprocess.TimeoutExpired:
+            os.killpg(p.pid, signal.SIGKILL); p.communicate(); raise
+        open(os.path.join(wd, 'plain_render.log'), 'w').write(text)
+    finally:                                              # the window's bytes never outlive their replay
+        for x in (win, os.path.join(pw, 'v.fifo'), os.path.join(pw, 'a.fifo'), os.path.join(pw, 'a.s24')):
+            try: os.remove(x)
+            except FileNotFoundError: pass
+    if p.returncode != 0 or 'ALL DONE' not in text:
+        raise Refused('plain_render.sh failed on the window (exit %d): %s' % (p.returncode, text.strip()[-400:]))
     return dlog, pw
 
 def analyse_window(src, size, sc, sc_path, lo, hi, per, wd, live_end=False):
@@ -175,7 +183,8 @@ def analyse_window(src, size, sc, sc_path, lo, hi, per, wd, live_end=False):
         rows = ct.read_rows(dlog)
         cov = ct.where(rows, sc, (lo + hi) // 2)
         if cov is None: raise Refused('the window\'s replay matches no run of the sidecar near rows %d-%d' % (lo, hi))
-        cov = (max(0, cov[0]), min(len(sc.f) - 1, cov[1]))
+        off = cov[0]                                       # sidecar row - window row, at the first match
+        cov = (max(0, cov[0]), min(len(sc.f) - 1, cov[1] - 1))   # where() gives the end row plus one
         # the capture's first bytes and its last cannot be widened past: a window starting at byte 0 covers the start (the
         # replay's first rows differ while its parser finds the stream), one ending at the capture's end covers the end
         ok_lo = a == 0 or cov[0] <= (lo + LEAD // 2 if lo > 0 else 0)
@@ -183,7 +192,7 @@ def analyse_window(src, size, sc, sc_path, lo, hi, per, wd, live_end=False):
         # nor reach more than LEAD/4 rows past its rows on either side: past a run that is not copied it would report what
         # the window beyond reports
         over = (a > 0 and cov[0] < lo - LEAD // 4) or (b < size and cov[1] > hi + LEAD // 4)
-        if ok_lo and ok_hi and not over: return cov, dlog, pw, rows
+        if ok_lo and ok_hi and not over: return cov, dlog, pw, (rows, off)
         if b >= size and live_end and not ok_hi: raise Pending('rows %d-%d are not all in the capture yet' % (lo, hi))
         scale = (b - a) / max(1, cov[1] - cov[0])            # bytes per row as measured in this window
         say('the window covers sidecar rows %d-%d; aiming again' % cov)
@@ -192,20 +201,30 @@ def analyse_window(src, size, sc, sc_path, lo, hi, per, wd, live_end=False):
 
 class Pending(Exception): pass
 
-def frame_clock(sc, tm, cov, pw):
-    """(schedule.json, f) for a window: f(window ticks) -> sidecar audio ticks, from the nearest frame placed at or before it
-    whose unit the sidecar times. The window's counters differ from the sidecar's by a multiple of 65536 (its replay extends
-    them from its own start); its audio clock can differ from the sidecar's by a constant until its first audio break."""
+def frame_clock(sc, tm, matched, pw):
+    """(schedule.json, f, frames) for a window: f(window ticks) -> sidecar audio ticks, from the nearest frame placed at or
+    before it whose unit the sidecar times; frames: the sidecar ticks of the frames it placed with an audio time, in order.
+    The window's counters are its own replay's extension (from its own start, and bumped where the parser met a repeated
+    counter), so each is matched to the sidecar's through the rows the window's replay and the sidecar agree on (the same
+    16-bit counter and kind at the aligned row, within a few rows); its audio clock can differ from the sidecar's by a
+    constant until its first audio break, so every frame is timed from a matched one."""
+    rows, off = matched
+    fl = [r for r, _ in rows]; to_sc = {}
+    for j, f in enumerate(fl):
+        if not f[3]: continue
+        want = ct.obs(fl, j)
+        for d in (0, -1, 1, -2, 2, -3, 3):
+            i = j + off + d
+            if 0 <= i < len(sc.f) and sc.get(i, 'counter_extended') and ct.obs(sc, i) == want:
+                to_sc[int(f[3])] = int(sc.get(i, 'counter_extended')); break
     sched = json.load(open(os.path.join(pw, 'schedule.json')))
     vs = []
     for line in open(os.path.join(pw, 'timing.csv')):
         if line.startswith('V,'):
             p = line.rstrip('\n').split(',')
             if p[7] == '1': vs.append((int(p[1]), int(p[8])))
-    ce = [int(sc.get(i, 'counter_extended')) for i in range(cov[0], cov[1] + 1) if sc.get(i, 'counter_extended')]
-    if not vs or not ce: raise Refused('the window placed no frame the sidecar times')
-    m = round((ce[0] - vs[0][0]) / 65536) * 65536
-    anchors = sorted((pts, tm.by_ce[c + m]) for c, pts in vs if c + m in tm.by_ce)
+    if not vs: raise Refused('the window placed no frame with an audio time')
+    anchors = sorted((pts, tm.by_ce[to_sc[c]]) for c, pts in vs if c in to_sc and to_sc[c] in tm.by_ce)
     if not anchors: raise Refused('no frame of the window matches a timed sidecar unit')
     keys = [x for x, _ in anchors]
     def f(wticks):
@@ -213,12 +232,13 @@ def frame_clock(sc, tm, cov, pw):
         k = max(0, bisect.bisect_right(keys, wticks) - 1)
         x, t = anchors[k]
         return t + (wticks - x)
-    return sched, f
+    return sched, f, sorted(f(pts) for _, pts in vs)
 
-def window_result(sc, tm, cov, pw, lo, hi):
-    """what the relay did in a window, in render time: its fill and hold runs inside the stretch rows lo..hi, and every
-    single-slot hold and repair of the window (a window holds no damaged unit of another stretch: GAP is twice LEAD)"""
-    sched, clk = frame_clock(sc, tm, cov, pw)
+def window_result(sc, tm, matched, pw, lo, hi):
+    """what the relay did in a window, in render time: its fill and hold runs inside the stretch rows lo..hi, every
+    single-slot hold and repair of the window (a window holds no damaged unit of another stretch: GAP is 2.5 LEAD), and
+    its first and last placed frames (sidecar ticks)"""
+    sched, clk, frames = frame_clock(sc, tm, matched, pw)
     t_lo = tm.before(lo); t_hi = tm.after(hi)
     core = (tm.sec(t_lo[1]) if t_lo else -1e9, tm.sec(t_hi[1]) if t_hi else 1e9)
     def runs(name):
@@ -231,14 +251,15 @@ def window_result(sc, tm, cov, pw, lo, hi):
     for line in open(os.path.join(pw, '..', 'plain_render.log')):
         mm = re.match(r'repair: counter (\d+) \((\d+)\) delta ([+-]\d+) ([\w-]+):', line)
         if mm: repairs[mm.group(4)] = repairs.get(mm.group(4), 0) + 1
-    return dict(fill=runs('fill_runs'), lock_holds=runs('lock_runs'), held_single=sched.get('held', 0), repairs=repairs)
+    return dict(fill=runs('fill_runs'), lock_holds=runs('lock_runs'), held_single=sched.get('held', 0), repairs=repairs,
+                first=frames[0], last=frames[-1])
 
 def render_origin(src, size, sc, scl, tm, per, work):
-    """the render's 0:00 in sidecar audio ticks: its first placed frame. The capture's first LEAD rows are replayed from
-    byte 0, exactly as the render starts (its first rows can come before the first frame the replay places)."""
+    """the render's 0:00 in sidecar audio ticks: its first placed frame. The capture is replayed from byte 0, exactly as the
+    render starts, to LEAD rows past its first timed picture unit (a capture can open with no picture for any length)."""
     wd = os.path.join(work, 'origin')
-    cov, dlog, pw, rows = analyse_window(src, size, sc, scl, 0, min(len(sc.f) - 1, LEAD), per, wd)
-    sched, clk = frame_clock(sc, tm, cov, pw)
+    cov, dlog, pw, matched = analyse_window(src, size, sc, scl, 0, min(len(sc.f) - 1, tm.at[0][0] + LEAD), per, wd)
+    sched, clk, _ = frame_clock(sc, tm, matched, pw)
     t = clk(sched['a0_ticks']); shutil.rmtree(wd, ignore_errors=True)
     return t
 
@@ -291,23 +312,25 @@ def analyse(o):
             if f[7] not in ('', '0'): st['arrived']['ring drops'] = st['arrived'].get('ring drops', 0) + int(f[7])
             if f[8] not in ('', '0'): st['audio_steps'].append(int(f[8]))
         if tb is None: st['notes'].append('before the first picture unit: not in the render')
-        wins, skips = pieces(sc, a, b, n); spans = []
-        for s, e in skips:
+        wins, skips = pieces(sc, a, b, n); spans = []; edges = {}           # edges: window index -> (first, last) frame ticks
+        drop = set()
+        for k2, (s, e) in enumerate(skips):
             pb, pa = tm.before(s), tm.after(e)
-            if pb and pa:
-                spans.append((tm.sec(pb[1]), tm.sec(pa[1])))
-                st['fill'].append(dict(at=round(tm.sec(pb[1]) + SLOT / TICKS, 3), seconds=round((pa[1] - pb[1]) / TICKS - SLOT / TICKS, 3),
-                                       slots=round((pa[1] - pb[1]) / SLOT) - 1, note='no picture arrived (%d units); not replayed' % (e - s + 1)))
-            elif pb: st['notes'].append('no picture arrives from %s to the end of the sidecar' % clock(tm.sec(pb[1])))
+            if pb and pa: spans.append((tm.sec(pb[1]), tm.sec(pa[1])))
+            if pb is None: drop.add(k2)                    # nothing before the run: before the render's start
+            if pa is None:                                 # nothing after it: the render ends at its last frame before it
+                drop.add(k2 + 1)
+                if not live: st['notes'].append('no picture from %s to the end of the capture: the render ends there' % clock(tm.sec(pb[1]) if pb else 0))
         for j, (lo, hi) in enumerate(wins):
+            if j in drop: continue
             if live and hi >= n - 1 - LEAD // 2 and b + LEAD > n - 1:
                 st['notes'].append('pending: the recording is still going past it'); st['pending'] = True; break
             wd = os.path.join(o.work, 'w%03d_%d' % (k, j))
             try:
-                cov, dlog, pw, rows = analyse_window(src, size, sc, scl, lo, hi, per, wd, live)
+                cov, dlog, pw, matched = analyse_window(src, size, sc, scl, lo, hi, per, wd, live)
                 core_lo = a if j == 0 else skips[j - 1][1] + 1          # the stretch's rows this window answers for
                 core_hi = b if j == len(wins) - 1 else skips[j][0] - 1
-                r = window_result(sc, tm, cov, pw, core_lo, core_hi)
+                r = window_result(sc, tm, matched, pw, core_lo, core_hi); edges[j] = (r['first'], r['last'])
                 inside = lambda x: any(t0 < x['at'] < t1 for t0, t1 in spans)   # a run not copied is answered from the sidecar
                 st['fill'] += [x for x in r['fill'] if not inside(x)]; st['lock_holds'] += [x for x in r['lock_holds'] if not inside(x)]
                 st['held_single'] += r['held_single']
@@ -317,6 +340,14 @@ def analyse(o):
                 st['notes'].append('pending: %s' % e); st['pending'] = True; shutil.rmtree(wd, ignore_errors=True); break
             except (Refused, OSError, subprocess.TimeoutExpired, ct.Refused, ValueError, KeyError, IndexError) as e:
                 st['notes'].append('NOT ANALYSED: %s (logs kept in %s)' % (e, wd)); out['failed'] += 1; st['failed'] = True
+        for k2, (s, e) in enumerate(skips):               # each run not copied: fill from the frame before it to the one after
+            if k2 in drop or k2 + 1 in drop: continue
+            if k2 in edges and k2 + 1 in edges: t1, t2, how = edges[k2][1], edges[k2 + 1][0], ''
+            else:
+                pb, pa = tm.before(s), tm.after(e); t1, t2, how = pb[1], pa[1], '; timed from the sidecar (a window beside it failed)'
+            gap = round((t2 - t1) / SLOT) - 1
+            st['fill'].append(dict(at=round(tm.sec(t1 + SLOT), 3), seconds=round(gap * SLOT / TICKS, 3), slots=gap,
+                                   note='no picture arrived (%d units); not replayed%s' % (e - s + 1, how)))
         st['fill'].sort(key=lambda x: x['at']); st['lock_holds'].sort(key=lambda x: x['at'])
         out['stretches'].append(st)
         say('stretch %d of %s-%s: %s' % (k + 1, clock(st['start']), clock(st['end']) if st['end'] is not None else 'end', summary(st)))
