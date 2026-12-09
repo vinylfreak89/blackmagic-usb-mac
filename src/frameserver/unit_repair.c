@@ -456,7 +456,23 @@ ur_status ur_repair(const uint8_t *unit, size_t count, const uint8_t *previous, 
         kept[k] = lost_hi[k] <= lost_lo[k]; have[k] = kept[k]; lost_rows += !kept[k];
         if (!kept[k]){ lost_lo[k] &= (unsigned short)~3u; lost_hi[k] = (unsigned short)((lost_hi[k] + 3u) & ~3u); }   // whole UYVY pairs
     }
-    if (lost_rows > UR_MAX_REBUILT_ROWS){ st = UR_TOO_MUCH_LOST; goto done; }
+    /* The limit counts only lost rows with no line of the other field kept beside them. A lost row across from kept lines
+     * of the other field is rebuilt from them (step 5, pass 1), as a whole field lost is from the field that arrived: the
+     * frame is then that field, shown as a bob, which beats a no-picture slot (owner, 2026-12-08: a stall that took one
+     * field of each of two frames at 7:18 of one tape, the other field of each whole, was declined at 253 and 214 rows). */
+    {
+        int unbridged = 0;
+        for (int k = 0; k < UR_ROWS; k++){
+            if (kept[k] || padding_row(k)) continue;
+            int o1 = k < F2 ? k + 262 : k - 263, o2 = k < F2 ? k + 263 : k - 262;
+            int b1 = o1 >= 0 && o1 < UR_ROWS && (k < F2 ? o1 >= F2 : o1 < F2) && kept[o1] && !padding_row(o1);
+            int b2 = o2 >= 0 && o2 < UR_ROWS && (k < F2 ? o2 >= F2 : o2 < F2) && kept[o2] && !padding_row(o2);
+            unbridged += !(b1 || b2);
+        }
+        r.unbridged_rows = (unsigned)unbridged;
+        if (unbridged > UR_MAX_REBUILT_ROWS){ st = UR_TOO_MUCH_LOST; goto done; }
+    }
+    (void)lost_rows;
 
     /* 4. Checks on what the bytes placed (never used to place anything; any failure declines). Every picture row kept
      *    must start on the tape's blanking (a few rows may not: deck flags, edits; three in a row may not), the part
