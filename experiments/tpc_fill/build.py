@@ -113,6 +113,14 @@ class ClipHasNothing(AssertionError):
     """a gap of the cluster where the clip has no unit whole: it would put in only the clip's own damage, so the cluster is left
     as it is (listed with its reason), not filled and not a failure of the patch"""
 
+def picture_rows(b):
+    """1440-byte rows of video bytes that are not one 4-byte word repeated (stall words, zeros and padding all are; a
+    48-byte unit header keeps the word phase). A measure of how much picture a stretch of bytes carries, from the bytes."""
+    n = len(b) // 1440
+    if not n: return 0
+    w = np.frombuffer(bytes(b[:n * 1440]), '<u4').reshape(n, 360)
+    return int((w != w[:, :1]).any(1).sum())
+
 def build_cluster(S, vgs, ags, est_off, name, k_limit=1 << 60):
     R = S.R; rep = dict(name=name, video_gaps=[(g['c1'], g['c2']) for g in vgs], audio_gaps=[(g['c1'], g['c2'], g['n']) for g in ags])
     rec_at = lambda so: R.recs[R.vpk[R.vrec_of(so)][1]][0]        # file offset of the record holding video stream byte so
@@ -243,6 +251,7 @@ def build_cluster(S, vgs, ags, est_off, name, k_limit=1 << 60):
             if fm == 0xe801 and i + 1 < len(R.marks): T_OWN.setdefault(c, []).append((o, R.marks[i + 1][0]))
         def fill(g):
             row7 = t_rows(g['c1'])[7]; o_g = OFF if g.get('jump') else None; units = []; whole = 0; prev_broken = False; skip = 0
+            nb_fill = len(clip_broken)
             for j in range(1, g['n'] + 1):
                 c = g['c1'] + j; o = off_for(c) if o_g is None else o_g; a = (c + o) % 65536
                 num = c % 65536 if g.get('jump') else new_c(c)              # the counter as the patched capture has it
@@ -269,7 +278,15 @@ def build_cluster(S, vgs, ags, est_off, name, k_limit=1 << 60):
                     o0, o1 = own[0]; units.append(bytes(R.v[o0:o1])); capture_kept.append(num); prev_broken = o1 - o0 != UNIT
                 elif prev_broken: clip_absent.append(num)
                 else: return None, 'neither capture has unit %d, after a whole unit' % (c % 65536)
-            if not whole: return None, 'the clip has none of units %d-%d whole' % ((g['c1'] + 1) % 65536, (g['c1'] + g['n']) % 65536)
+            if not whole:
+                # no whole unit from the clip: its broken ones are taken only when they hold more picture than the capture's
+                # own bytes there (2026-12-08, 13-11-20 at 1:32:53: the recapture's stall kept both frames' field 1 whole,
+                # 702 picture rows, the capture 105; the render rebuilds a lost field from the one that arrived)
+                mine, theirs = picture_rows(R.v[g['s_from']:g['s_to']]), sum(picture_rows(u) for u in units)
+                if g.get('jump') or not clip_broken[nb_fill:] or theirs <= mine:
+                    return None, 'the clip has none of units %d-%d whole (its broken ones hold %d picture rows, the capture %d)' % (
+                        (g['c1'] + 1) % 65536, (g['c1'] + g['n']) % 65536, theirs, mine)
+                S.log('  %s: gap %d-%d from the clip\'s broken units: %d picture rows against the capture\'s %d' % (name, g['c1'], g['c2'], theirs, mine))
             return units, None
         # each gap is filled or, where the clip has nothing for it, left as the capture has it (its own bytes, listed); the
         # broken/absent/kept lists hold only the filled gaps' units. A cluster with no gap filled is left as it is.
