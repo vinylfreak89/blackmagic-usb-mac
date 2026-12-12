@@ -1424,5 +1424,11 @@ clip of the text screen sent to the owner. The owner's aim: "the goal is primari
   copies fitted on half the line ends (`ring_textfit.py`) take the other half from 0.126 to 0.050; their gain is a
   7 dB cut from 1.2 to 1.9 MHz, the same kind of curve, a little stronger and lower. On the picture the doubled
   characters go and the menu text reads. Fitted on one still screen only.
+- **The owner on the clip of that trial: "nope it just looks dimmer lol".** Measured on a frame: the brightness did not
+  change (mean 186.9 and 187.3, background 205 both), but the strokes got lighter (darkest 2% of the text area 75 to
+  94) and the bright sparkle went (brightest 2% 236 to 224): thin strokes live in the band the trial cut. A second
+  trial (`ring_keep.py`) takes away only what follows a stroke (lags 5 on) with taps that sum to zero, so flat areas
+  and the stroke keep their level: strokes 75 to 81, the dark copy after a line end from 0.27 to 0.06 of the stroke,
+  the bright halo at +4 left (0.17). In a still the gain in legibility is modest; the limit is the 2.5 MHz cut-off.
 - The text screens' characters are about 8 samples apart, the ring's own period.
 - `ring_cut.py` finds the programme's end by single-unit reads.
