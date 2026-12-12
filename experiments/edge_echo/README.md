@@ -1430,5 +1430,7 @@ clip of the text screen sent to the owner. The owner's aim: "the goal is primari
   trial (`ring_keep.py`) takes away only what follows a stroke (lags 5 on) with taps that sum to zero, so flat areas
   and the stroke keep their level: strokes 75 to 81, the dark copy after a line end from 0.27 to 0.06 of the stroke,
   the bright halo at +4 left (0.17). In a still the gain in legibility is modest; the limit is the 2.5 MHz cut-off.
+- **Closed (the owner, 2026-12-11, on the second trial's still and clip): "Not worth it".** No removal for this
+  capture or the later ones off the same tape; they render as captured.
 - The text screens' characters are about 8 samples apart, the ring's own period.
 - `ring_cut.py` finds the programme's end by single-unit reads.
