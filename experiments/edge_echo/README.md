@@ -1384,3 +1384,29 @@ run to zero and is not to be read as the edge without echo (see Withdrawn).
 - Bands of 4-7 codes remain above a reading of 0.65.
 - The zero of the second amount rests on the fast part averaging to nothing when the slow part is weak.
 - The five-line cleaning threshold was chosen by hand; luma only.
+
+## A second capture (2026-12-11 19-55-07): a ring that belongs to the programme
+
+Read: 48 single units spread over the capture, two 20-second stretches (text screens near 31 min, studio near
+37 min) and 6 seconds across the programme's end. No removal exists for it yet.
+
+- **What it is.** After a sharp rise the picture overshoots, dips to about 0.6 of the level it settles at, overshoots
+  again (about 1.12) and settles by +20 samples: a ring of about 8 samples per cycle (1.65-1.9 MHz), two cycles
+  visible. It is several times larger than the first capture's echo.
+- **It comes with the programme.** The left border's shape is the same frame after frame (dip 0.58-0.61 over 78
+  consecutive frames) and ends with the programme's fade to black; the channel's bulletin pages that follow in the
+  same capture have none (overshoot, then level; their text is clean). So it was in the programme before the channel
+  switched sources, not in reception or on our tape path, and it does not drift the way the first capture's echo did.
+- **No test signal.** Lines 11-20 and 274-283 are blank (noise only, about 8 codes), so there is no bar to read; only
+  the picture.
+- **The right border** falls to black, where the swing below black is cut off, and the window ends 9 samples after
+  it: nothing of the ring can show there.
+- **Not shown to be linear.** The border's shape, scaled to the level it rises to, changes with that level (overshoot
+  1.5 at levels 40-90, 1.2 at 140-200), and bright text screens reach the capture's ceiling (253-255).
+- **Two fixed corrections tested, both failed their stated test** (fitted on the left border, checked on held-out
+  frames and levels): a few evenly spaced delayed copies (`ring_copies.py`: ripple after the border 0.108 to 0.088
+  and a worse edge); one resonant peak undone by a matching cut (`ring_peak.py`: 0.116 to 0.064 at levels 140-200,
+  the edge left slow, the fit at the end of its range, dark levels not fitted). The border may not be a clean step
+  into the fault (the programme's own border shape is unknown): not separated.
+- The text screens' characters are about 8 samples apart, the ring's own period.
+- `ring_cut.py` finds the programme's end by single-unit reads.
