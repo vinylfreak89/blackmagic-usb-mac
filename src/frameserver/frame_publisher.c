@@ -13,10 +13,11 @@ struct fp_publisher {
      * Allocated at open; have_last is 0 until a frame has been published. */
     uint8_t *last;
     int have_last;
+    unsigned field_lines, height;   /* the aperture: FP_FIELD_LINES per field (480 rows), or FP_FULL_RASTER_FIELD_LINES (526) */
 };
 
 static void keep_last(fp_publisher *p, const uint8_t *base, size_t bpr){
-    for (unsigned r = 0; r < FP_FRAME_HEIGHT; r++) memcpy(p->last + (size_t)r * FP_LINE_BYTES, base + (size_t)r * bpr, FP_LINE_BYTES);
+    for (unsigned r = 0; r < p->height; r++) memcpy(p->last + (size_t)r * FP_LINE_BYTES, base + (size_t)r * bpr, FP_LINE_BYTES);
     p->have_last = 1;
 }
 /* A row the partial frame lacks: the last frame's row, or black before any frame has been shown. */
@@ -43,8 +44,11 @@ void fp_assemble(uint8_t *dst, const uint8_t *unit, int d1, int d2){
     }
 }
 unsigned fp_assemble_placed(uint8_t *dst,const uint8_t *unit,int d1,int d2){
+    return fp_assemble_placed_lines(dst,unit,d1,d2,FP_FIELD_LINES);
+}
+unsigned fp_assemble_placed_lines(uint8_t *dst,const uint8_t *unit,int d1,int d2,unsigned field_lines){
     unsigned missing=0;
-    for(int k=0;k<FP_FIELD_LINES;k++)for(int f=0;f<2;f++){
+    for(int k=0;k<(int)field_lines;k++)for(int f=0;f<2;f++){
         int row=(f?FP_FIELD2_START+d2:FP_FIELD1_START+d1)+k;
         uint8_t *out=dst+(2*k+f)*FP_LINE_BYTES;
         int lo=f?FP_FIELD2_FIRST_ROW:0,hi=f?(int)FP_SOURCE_LINES:FP_FIELD2_FIRST_ROW;
@@ -54,8 +58,8 @@ unsigned fp_assemble_placed(uint8_t *dst,const uint8_t *unit,int d1,int d2){
     return missing;
 }
 
-static IOSurfaceRef make_surface(void){
-    int w = FP_FRAME_WIDTH, h = FP_FRAME_HEIGHT, bpe = 2, bpr = FP_LINE_BYTES;
+static IOSurfaceRef make_surface(unsigned height){
+    int w = FP_FRAME_WIDTH, h = (int)height, bpe = 2, bpr = FP_LINE_BYTES;
     uint32_t fmt = '2vuy';
     CFNumberRef nw = CFNumberCreate(NULL, kCFNumberIntType, &w);
     CFNumberRef nh = CFNumberCreate(NULL, kCFNumberIntType, &h);
@@ -73,15 +77,19 @@ static IOSurfaceRef make_surface(void){
 }
 
 int fp_open(fp_publisher **out, unsigned pool_size, const fp_sink *sink){
+    return fp_open_aperture(out, pool_size, sink, FP_FIELD_LINES);
+}
+int fp_open_aperture(fp_publisher **out, unsigned pool_size, const fp_sink *sink, unsigned field_lines){
     if (!out || !sink || !sink->on_frame || pool_size == 0) return -1;
+    if (field_lines != FP_FIELD_LINES && field_lines != FP_FULL_RASTER_FIELD_LINES) return -1;
     fp_publisher *p = calloc(1, sizeof *p);
     if (!p) return -1;
-    p->sink = *sink; p->n = pool_size;
+    p->sink = *sink; p->n = pool_size; p->field_lines = field_lines; p->height = 2 * field_lines;
     p->pool = calloc(pool_size, sizeof(IOSurfaceRef));
-    p->last = malloc((size_t)FP_FRAME_HEIGHT * FP_LINE_BYTES);
+    p->last = malloc((size_t)p->height * FP_LINE_BYTES);
     if (!p->pool || !p->last){ free(p->pool); free(p->last); free(p); return -1; }
     for (unsigned i = 0; i < pool_size; i++){
-        p->pool[i] = make_surface();
+        p->pool[i] = make_surface(p->height);
         if (!p->pool[i]){ fp_close(p); return -1; }
     }
     p->st.pool_size = pool_size;
@@ -91,7 +99,8 @@ int fp_open(fp_publisher **out, unsigned pool_size, const fp_sink *sink){
 static int publish(fp_publisher *p, const uint8_t *unit, size_t unit_len,
                uint64_t counter_ext, int d1, int d2, uint8_t transport,
                int audio_pts_known, uint64_t audio_pts_num,int placed){
-    if (!p || !unit || unit_len != FP_UNIT_BYTES || (placed && (d1<INT8_MIN||d1>INT8_MAX||d2<INT8_MIN||d2>INT8_MAX))){ if (p) p->st.rejected_bad_args++; return -1; }
+    if (!p || !unit || unit_len != FP_UNIT_BYTES || (placed && (d1<INT8_MIN||d1>INT8_MAX||d2<INT8_MIN||d2>INT8_MAX))
+        || (!placed && p->field_lines != FP_FIELD_LINES)){ if (p) p->st.rejected_bad_args++; return -1; }   /* the clamped crop is the 480 aperture's */
     IOSurfaceRef s = NULL;
     unsigned in_use = 0;
     for (unsigned i = 0; i < p->n; i++){
@@ -102,7 +111,7 @@ static int publish(fp_publisher *p, const uint8_t *unit, size_t unit_len,
     if (!s){ p->st.dropped_no_free_surface++; return 1; }
     IOSurfaceLock(s, 0, NULL);
     unsigned missing=0;
-    if(placed)missing=fp_assemble_placed((uint8_t *)IOSurfaceGetBaseAddress(s),unit,d1,d2);
+    if(placed)missing=fp_assemble_placed_lines((uint8_t *)IOSurfaceGetBaseAddress(s),unit,d1,d2,p->field_lines);
     else fp_assemble((uint8_t *)IOSurfaceGetBaseAddress(s), unit, d1, d2);
     keep_last(p, (const uint8_t *)IOSurfaceGetBaseAddress(s), FP_LINE_BYTES);
     IOSurfaceUnlock(s, 0, NULL);
@@ -124,7 +133,7 @@ int fp_publish_partial(fp_publisher *p, const uint8_t *rows, unsigned n_lines, i
     if (n_lines > 300){
         /* Both fields, as a whole unit's rows: the same aperture a whole unit is published with. Stretching them showed
          * field 1's whole raster, padding and vertical interval included, over 480 rows: a squashed picture (2026-11-15). */
-        for (int k = 0; k < FP_FIELD_LINES; k++){
+        for (int k = 0; k < (int)p->field_lines; k++){
             int r1 = FP_FIELD1_START + d1 + k, r2 = FP_FIELD2_START + d2 + k;
             int v1 = r1 >= 0 && r1 < FP_FIELD2_FIRST_ROW && (unsigned)r1 < n_lines;
             int v2 = r2 >= FP_FIELD2_FIRST_ROW && r2 < (int)FP_SOURCE_LINES && (unsigned)r2 < n_lines;
@@ -141,8 +150,8 @@ int fp_publish_partial(fp_publisher *p, const uint8_t *rows, unsigned n_lines, i
          * its whole raster over 480 rows showed its padding and vertical interval as picture (2026-11-15). Rows past
          * the lines it carries are the last frame's. Units the Shuttle framed by field can carry fewer vertical-interval rows than a whole unit (0
          * to 11 measured, against 10), so their picture may sit a few lines off; only their picture would say how far. */
-        for (int k = 0; k < FP_FIELD_LINES; k++){
-            int r = FP_FIELD1_START + d1 + k, v = r >= 0 && (unsigned)r < n_lines, vn = v && (unsigned)(r + 1) < n_lines && k + 1 < FP_FIELD_LINES;
+        for (int k = 0; k < (int)p->field_lines; k++){
+            int r = FP_FIELD1_START + d1 + k, v = r >= 0 && (unsigned)r < n_lines, vn = v && (unsigned)(r + 1) < n_lines && k + 1 < (int)p->field_lines;
             uint8_t *o0 = dst + (size_t)(2 * k) * bpr, *o1 = dst + (size_t)(2 * k + 1) * bpr;
             if (!v){ fill_row(p, o0, 2 * (unsigned)k); fill_row(p, o1, 2 * (unsigned)k + 1); continue; }
             const uint8_t *a = rows + (size_t)r * FP_LINE_BYTES, *b = vn ? a + FP_LINE_BYTES : a;

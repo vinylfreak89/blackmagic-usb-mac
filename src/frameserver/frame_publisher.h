@@ -38,12 +38,18 @@ extern "C" {
 #define FP_FIELD_LINES    240
 #define FP_FRAME_WIDTH    720u
 #define FP_FRAME_HEIGHT   480u
+// The full-raster aperture (fp_open_aperture; the plain render's full-raster view): every row the Shuttle delivers. Field 1
+// is rows -1..261 (row -1, NTSC line 3, is not in the unit: filled Y16/C128) and field 2 rows 262..524, woven TFF as the
+// 480 aperture is (field 1's row r above field 2's row r+263, the same line of its field): 526 rows, placed with
+// d1 = d2 = FP_FULL_RASTER_D (row 19 - 20 = -1, row 282 - 20 = 262).
+#define FP_FULL_RASTER_FIELD_LINES 263
+#define FP_FULL_RASTER_D (-20)
 
 enum fp_transport { FP_TRANSPORT_COMPLETE = 0, FP_TRANSPORT_SHORT = 1, FP_TRANSPORT_HOLE = 2,
                     FP_TRANSPORT_REPAIRED = 3 /* a whole raster put back from a unit of the wrong length: some rows rebuilt (unit_repair.h) */ };
 
 typedef struct {
-    IOSurfaceRef surface;      // '2vuy', 720×480, interlaced TFF; use-count held by consumer
+    IOSurfaceRef surface;      // '2vuy', 720×480 (720×526 in the full-raster aperture), interlaced TFF; use-count held by consumer
     uint64_t pts_num;          // PTS = pts_num / pts_den seconds; follows counter_ext
     uint32_t pts_den;
     uint64_t counter_ext;      // extended unit counter this frame came from: the device counter on the audio resyncs,
@@ -72,6 +78,9 @@ typedef struct {
 
 // pool_size surfaces are created up front (allocation happens here, never per unit).
 int  fp_open (fp_publisher **out, unsigned pool_size, const fp_sink *sink);
+// The same with field_lines lines per field: FP_FIELD_LINES (fp_open's 480 rows) or FP_FULL_RASTER_FIELD_LINES (526 rows).
+// The full raster publishes only placed frames (fp_publish_placed, fp_publish_partial); fp_publish's clamped crop is refused.
+int  fp_open_aperture(fp_publisher **out, unsigned pool_size, const fp_sink *sink, unsigned field_lines);
 // Assemble and publish one unit. d1/d2 are clamped to keep every crop line inside the
 // 525-line source; returns 0 on publish, 1 if dropped (no free surface), -1 on bad args.
 int  fp_publish(fp_publisher *p, const uint8_t *unit, size_t unit_len,
@@ -102,6 +111,8 @@ int fp_publish_partial(fp_publisher *p, const uint8_t *rows, unsigned n_lines, i
 // Exposed for tests and for consumers that own their buffers.
 void fp_assemble(uint8_t *dst, const uint8_t *unit, int d1, int d2);
 unsigned fp_assemble_placed(uint8_t *dst, const uint8_t *unit, int d1, int d2);
+// The same for field_lines lines per field (FP_FIELD_LINES or FP_FULL_RASTER_FIELD_LINES).
+unsigned fp_assemble_placed_lines(uint8_t *dst, const uint8_t *unit, int d1, int d2, unsigned field_lines);
 
 #ifdef __cplusplus
 }

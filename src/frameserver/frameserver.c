@@ -652,9 +652,14 @@ static void geometry_publish(frameserver *f,const fs_item *it,const uint8_t *uni
 }
 /* Registration off: publish the nominal aperture, or the first lines the configuration names. The engine's own
  * evaluation (comb, votes, census) stays in its decision fields for the sidecar. */
+/* The placement with registration off: the full raster's, the configured first lines', or the nominal (0, 0). */
+static void fixed_placement(const frameserver *f,int *o1,int *o2) {
+    if(f->cfg.full_raster){*o1=*o2=FP_FULL_RASTER_D;return;}
+    *o1=f->cfg.first_line_f1?f->cfg.first_line_f1-23:0;*o2=f->cfg.first_line_f2?f->cfg.first_line_f2-286:0;
+}
 static void placement_override(const frameserver *f,ge_decision *out,unsigned n) {
     if(!f->cfg.registration_off)return;
-    int o1=f->cfg.first_line_f1?f->cfg.first_line_f1-23:0,o2=f->cfg.first_line_f2?f->cfg.first_line_f2-286:0;
+    int o1,o2;fixed_placement(f,&o1,&o2);
     for(unsigned i=0;i<n;i++){out[i].d1=out[i].frame_d1=o1;out[i].d2=out[i].frame_d2=o2;}
 }
 static void geometry_flush(frameserver *f) {
@@ -697,7 +702,7 @@ static void process_geometry(frameserver *f,const fs_item *it,const uint8_t *uni
         if(it->partial_lines && it->slot>=0) {
             const uint8_t *rows=f->pool+(size_t)it->slot*UNIT_PARSER_VIDEO_UNIT_BYTES+UNIT_PARSER_VIDEO_HEADER_BYTES;
             /* In the aperture a whole unit gets with registration off (the configured first lines), else the nominal one. */
-            int o1=f->cfg.registration_off&&f->cfg.first_line_f1?f->cfg.first_line_f1-23:0,o2=f->cfg.registration_off&&f->cfg.first_line_f2?f->cfg.first_line_f2-286:0;
+            int o1=0,o2=0;if(f->cfg.registration_off)fixed_placement(f,&o1,&o2);
             /* The row records this stage's decision. When the repair stage has a frame for the unit, that frame is the
              * output in place of this one (the last stage that has a frame for a unit publishes it). */
             if(f->repair_replaces && !f->geometry_reversed) why=it->obs.transport==UNIT_TRANSPORT_SHORT?"ShortShown":"OtherShown";
@@ -824,7 +829,7 @@ static int reversed_at(const frameserver *f, uint64_t counter){
     return pair ? pair->reversed : f->geometry_reversed;
 }
 static void repair_publish(frameserver *f, const fs_item *it, const repair_out *o){
-    int d1 = f->cfg.first_line_f1 ? f->cfg.first_line_f1 - 23 : 0, d2 = f->cfg.first_line_f2 ? f->cfg.first_line_f2 - 286 : 0;
+    int d1, d2; fixed_placement(f, &d1, &d2);
     for (int i = 0; i < o->n; i++){
         if (reversed_at(f, o->counter[i])){ atomic_fetch_add(&f->repair_skipped, 1); continue; }   /* each frame by its own counter */
         ap_correlation audio = {0}; int known;
@@ -926,6 +931,7 @@ int fs_open(frameserver **out, const fs_config *cfg){
     }
     if(cfg->offline_backpressure && !cfg->capture.replay_path) return -1;   // a live device cannot wait for its consumer
     if(cfg->repair_units && !cfg->registration_off){fprintf(stderr,"unit repair: only with registration off (a repaired frame is published at the fixed first-line placement, not the engine's)\n");return -1;}
+    if(cfg->full_raster && (!cfg->registration_off || cfg->first_line_f1 || cfg->first_line_f2)){fprintf(stderr,"full raster: only with registration off and no first line (it places every row)\n");return -1;}
     if(cfg->first_line_f1 || cfg->first_line_f2) {
         if(!cfg->registration_off){fprintf(stderr,"first line: only with registration off (the engine places the fields)\n");return -1;}
         if(cfg->first_line_f1<19 || cfg->first_line_f1>27 || cfg->first_line_f2<282 || cfg->first_line_f2>290) {
@@ -990,7 +996,7 @@ int fs_open(frameserver **out, const fs_config *cfg){
         f->cfg.geometry_config=ge_get_config(f->geometry);
     }
     fp_sink sink = cfg->sink.on_frame ? cfg->sink : (fp_sink){ count_sink, NULL };
-    if (fp_open(&f->pub, cfg->surface_pool ? cfg->surface_pool : 6, &sink) != 0){ fs_close(f); return -1; }
+    if (fp_open_aperture(&f->pub, cfg->surface_pool ? cfg->surface_pool : 6, &sink, cfg->full_raster ? FP_FULL_RASTER_FIELD_LINES : FP_FIELD_LINES) != 0){ fs_close(f); return -1; }
     f->user_audio_sink = cfg->audio_sink;
     f->aq_cap_frames = cfg->audio_block_frames ? cfg->audio_block_frames : 4096;
     f->aq_slots = cfg->audio_queue_blocks ? cfg->audio_queue_blocks : 32;

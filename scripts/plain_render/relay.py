@@ -27,7 +27,9 @@ Writes schedule.json beside the log: a0 (ticks), slots written, frames placed/dr
 distance between a placed frame's audio time and its slot start. As soon as the first frame is placed, a0.json beside the log
 holds a0, so audio_relay.py can place the audio against the same timeline while the render runs."""
 import os, sys, time, json
-FR = 720 * 480 * 2; fill = bytes([200, 41, 110, 41]) * (720 * 480 // 2); SLOT = 8008
+# Frame rows: 480, or 526 for plain_render's full raster (RELAY_FRAME_ROWS, FS_FULL_RASTER's frames).
+ROWS = int(os.environ.get("RELAY_FRAME_ROWS", "480")); assert ROWS in (480, 526), ROWS
+FR = 720 * ROWS * 2; fill = bytes([200, 41, 110, 41]) * (720 * ROWS // 2); SLOT = 8008
 vf = open(sys.argv[1], "rb", buffering=0); logp = sys.argv[2]; out = sys.stdout.buffer
 lostarg = sys.argv[3] if len(sys.argv) > 3 else "none"; holds_on = lostarg != "none"
 lost = sorted({int(x) % 65536 for x in open(lostarg).read().split()}) if holds_on else []

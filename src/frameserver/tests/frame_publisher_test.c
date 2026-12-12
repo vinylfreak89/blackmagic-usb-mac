@@ -47,6 +47,61 @@ static void test_field_bounds(void){
     free(u);free(frame);free(nominal);
 }
 
+/* Full raster (fp_open_aperture with FP_FULL_RASTER_FIELD_LINES, d = FP_FULL_RASTER_D): output row 2k is unit row k-1 (row -1
+ * filled), row 2k+1 is unit row 262+k, every unit row exactly once. Each unit row carries its number in its first two bytes. */
+static int full_row(const uint8_t *frame, int row){ const uint8_t *q = frame + (size_t)row * FP_LINE_BYTES; return q[0] == 128 && q[1] == 16 ? -1 : q[0] | q[1] << 8; }
+static void ff_sink(void *ctx, const fp_frame *f){ const fp_frame **o = ctx; *o = f; IOSurfaceIncrementUseCount(f->surface); }
+static void test_full_raster(void){
+    const unsigned H = 2 * FP_FULL_RASTER_FIELD_LINES;
+    uint8_t *u = malloc(FP_UNIT_BYTES), *frame = malloc((size_t)H * FP_LINE_BYTES);
+    if (!u || !frame){ CHECK(0, "full-raster allocation"); free(u); free(frame); return; }
+    memset(u, 0, FP_UNIT_HEADER);
+    for (unsigned r = 0; r < FP_SOURCE_LINES; r++){ uint8_t *q = u + FP_UNIT_HEADER + r * FP_LINE_BYTES; memset(q, 77, FP_LINE_BYTES); q[0] = r & 0xFF; q[1] = (uint8_t)(r >> 8); }
+    CHECK(H == 526, "full raster is 526 rows");
+    CHECK(fp_assemble_placed_lines(frame, u, FP_FULL_RASTER_D, FP_FULL_RASTER_D, FP_FULL_RASTER_FIELD_LINES) == 1, "full raster: only row -1 unavailable");
+    int ok = full_row(frame, 0) == -1, seen[525] = {0};
+    for (unsigned k = 1; k < FP_FULL_RASTER_FIELD_LINES; k++) ok &= full_row(frame, 2 * (int)k) == (int)k - 1;
+    for (unsigned k = 0; k < FP_FULL_RASTER_FIELD_LINES; k++) ok &= full_row(frame, 2 * (int)k + 1) == 262 + (int)k;
+    CHECK(ok, "full raster: field 1 rows -1..261 on even rows, field 2 rows 262..524 on odd rows");
+    for (unsigned r = 1; r < H; r++){ int s = full_row(frame, (int)r); if (s >= 0 && s < 525) seen[s]++; }
+    int once = 1; for (int s = 0; s < 525; s++) once &= seen[s] == 1;
+    CHECK(once, "full raster: every unit row exactly once");
+    CHECK(full_row(frame, 2) == 0 && full_row(frame, 1) == 262 && full_row(frame, 524) == 261 && full_row(frame, 525) == 524, "full raster: outer rows");
+    /* the 480 aperture's rows sit inside it: frame row 2(k+20) / 2(k+20)+1 = 480 row 2k / 2k+1 */
+    uint8_t *nominal = malloc((size_t)FP_FRAME_HEIGHT * FP_LINE_BYTES);
+    if (nominal){ fp_assemble_placed(nominal, u, 0, 0);
+        CHECK(!memcmp(nominal, frame + (size_t)40 * FP_LINE_BYTES, (size_t)FP_FRAME_HEIGHT * FP_LINE_BYTES), "full raster contains the 480 aperture at row 40"); free(nominal); }
+    const fp_frame *got = NULL; fp_sink sk = { ff_sink, &got }; fp_publisher *p = NULL;
+    CHECK(fp_open_aperture(&p, 2, &sk, 100) != 0 && !p, "an aperture of another size is refused");
+    CHECK(fp_open_aperture(&p, 2, &sk, FP_FULL_RASTER_FIELD_LINES) == 0 && p, "open full raster");
+    if (p){
+        CHECK(fp_publish(p, u, FP_UNIT_BYTES, 1, 0, 0, FP_TRANSPORT_COMPLETE, 0, 0) == -1, "full raster refuses the clamped crop");
+        CHECK(fp_publish_placed(p, u, FP_UNIT_BYTES, 2, FP_FULL_RASTER_D, FP_FULL_RASTER_D, FP_TRANSPORT_COMPLETE, 0, 0) == 0 && got, "full raster publishes placed");
+        if (got){
+            CHECK(IOSurfaceGetHeight(got->surface) == H && IOSurfaceGetWidth(got->surface) == FP_FRAME_WIDTH, "full-raster surface is 720x526");
+            CHECK(got->unavailable_rows == 1, "full raster reports row -1 unavailable");
+            IOSurfaceLock(got->surface, kIOSurfaceLockReadOnly, NULL);
+            const uint8_t *b = IOSurfaceGetBaseAddress(got->surface); size_t bpr = IOSurfaceGetBytesPerRow(got->surface); int same = 1;
+            for (unsigned r = 0; r < H; r++) same &= !memcmp(b + r * bpr, frame + (size_t)r * FP_LINE_BYTES, FP_LINE_BYTES);
+            IOSurfaceUnlock(got->surface, kIOSurfaceLockReadOnly, NULL);
+            CHECK(same, "full-raster surface carries the assembled rows");
+            IOSurfaceDecrementUseCount(got->surface); got = NULL;
+        }
+        /* a not-whole unit with both fields: every row it carries in its place, as a whole unit's */
+        CHECK(fp_publish_partial(p, u + FP_UNIT_HEADER, FP_SOURCE_LINES, FP_FULL_RASTER_D, FP_FULL_RASTER_D, 3, 0, 0) == 0 && got, "full raster shows a partial unit");
+        if (got){
+            IOSurfaceLock(got->surface, kIOSurfaceLockReadOnly, NULL);
+            const uint8_t *b = IOSurfaceGetBaseAddress(got->surface); size_t bpr = IOSurfaceGetBytesPerRow(got->surface); int same = 1;
+            for (unsigned r = 1; r < H; r++) same &= !memcmp(b + r * bpr, frame + (size_t)r * FP_LINE_BYTES, FP_LINE_BYTES);
+            IOSurfaceUnlock(got->surface, kIOSurfaceLockReadOnly, NULL);
+            CHECK(same, "full-raster partial: rows 1..525 as the whole unit's");
+            IOSurfaceDecrementUseCount(got->surface);
+        }
+        fp_close(p);
+    }
+    free(u); free(frame);
+}
+
 typedef struct { int frames; uint64_t last_pts, last_counter; int pts_monotonic; IOSurfaceRef held; int hold; int d1,d2;unsigned missing; } sink_ctx;
 static void on_frame(void *ctx, const fp_frame *f){
     sink_ctx *c = ctx; c->frames++;
@@ -58,6 +113,7 @@ static void on_frame(void *ctx, const fp_frame *f){
 }
 
 int main(void){
+    test_full_raster();
     test_field_bounds();
     uint8_t *u = make_unit();
     uint8_t *frame = malloc(FP_FRAME_HEIGHT * FP_LINE_BYTES);

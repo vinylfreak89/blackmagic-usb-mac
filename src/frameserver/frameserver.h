@@ -66,6 +66,9 @@ typedef struct {
                                // (fs_open refuses it with registration on, where the engine places the fields), the first
                                // published line of each field (19..27 / 282..290): it becomes the published placement, so
                                // the sidecar's applied offsets, H-retiming and the pixels agree (21 / 284 = offsets -2 / -2).
+    int full_raster;           // default 0; 1 publishes every row of the unit (720x526: FP_FULL_RASTER_FIELD_LINES per field,
+                               // frame_publisher.h) at the fixed placement FP_FULL_RASTER_D, to look at what the Shuttle
+                               // delivered outside the picture. Registration off only, and not with first_line_f1/f2.
     int offline_backpressure;  // default 0; replay only (fs_open refuses it for a device). Offline render: a full frame
                                // pool, work ring or audio queue makes the producer WAIT for the worker instead of shedding,
                                // and the capture core's replay waits too (replay_block_when_full). Output can then be as

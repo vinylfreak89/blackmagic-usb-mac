@@ -60,7 +60,7 @@ static void dump_frame(void *c, const fp_frame *fr){
     if (g_vdump){
         IOSurfaceLock(fr->surface, kIOSurfaceLockReadOnly, NULL);
         const uint8_t *base = IOSurfaceGetBaseAddress(fr->surface); size_t bpr = IOSurfaceGetBytesPerRow(fr->surface);
-        for (unsigned y = 0; y < FP_FRAME_HEIGHT; y++) fwrite(base + (size_t)y * bpr, 1, FP_FRAME_WIDTH * 2, g_vdump);
+        for (size_t y = 0, h = IOSurfaceGetHeight(fr->surface); y < h; y++) fwrite(base + y * bpr, 1, FP_FRAME_WIDTH * 2, g_vdump);   /* 480 rows, or 526 full raster */
         IOSurfaceUnlock(fr->surface, kIOSurfaceLockReadOnly, NULL);
     }
     if (g_log) fprintf(g_log, "V,%llu,%llu,%u,%d,%d,%u,%d,%llu\n", (unsigned long long)fr->counter_ext, (unsigned long long)fr->pts_num, fr->pts_den,
@@ -119,6 +119,9 @@ int main(int argc, char **argv){
         fputs("FS_REGISTRATION_OFF must be 0 or 1\n",stderr);return 2;
     }
     cfg.registration_off=regoff && !strcmp(regoff,"1");
+    { const char *fr=getenv("FS_FULL_RASTER");   /* "1": every row of the unit, 720x526 (frame_publisher.h) */
+      if(fr && strcmp(fr,"0") && strcmp(fr,"1")){fputs("FS_FULL_RASTER must be 0 or 1\n",stderr);return 2;}
+      cfg.full_raster=fr && !strcmp(fr,"1"); if(cfg.full_raster) fputs("# FS_FULL_RASTER=1: 720x526 frames\n",stderr); }
     { const char *fl=getenv("FS_FIRST_LINE");   /* "21,284": the first published line of each field (registration off) */
       if(fl&&*fl){ char *e; long a=strtol(fl,&e,10),b=*e==','?strtol(e+1,&e,10):-1;
         if(*e||b<0){fprintf(stderr,"FS_FIRST_LINE: expected F1,F2 (e.g. 21,284), got %s\n",fl);return 9;}

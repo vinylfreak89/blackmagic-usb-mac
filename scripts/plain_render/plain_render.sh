@@ -42,6 +42,11 @@
 # reader's own give-up time plus an hour: the reader waits out a store that refuses downloads (B2's daily cap) or a network
 # dropout and carries on from the same piece, so the replay and the encoder wait with it instead of ending the render
 # (2026-11-18: a render stopped at 81 of 86.5 GB on B2's cap and had to be redone).
+# PLAIN_RENDER_FULL_RASTER=1: every row and sample the Shuttle delivered, to look outside the picture: the replay publishes
+# 720x526 frames (FS_FULL_RASTER, frame_publisher.h: rows -1..261 / 262..524 woven TFF, row -1 filled black), nothing is
+# cropped (all 720 samples, no first-line measurement), and the 526 rows are centred in a 720x576 frame on a mid-grey border so
+# the raster's own edges stand out (its padding is Y16, its blanking ~Y1.5). Repair, holds, fill and audio as in the normal
+# render. Not with PLAIN_RENDER_FILTER or PLAIN_RENDER_FIRST_LINE.
 # PLAIN_RENDER_FILTER='COMMAND': a picture filter between the replay and the relay (bash -c, frames on stdin and stdout, 720x480
 # UYVY, one frame out per frame in, so the audio-clock placement and the frame-count check hold); it fails the render if it
 # exits non-zero. PLAIN_RENDER_DEINTERLACE replaces the yadif step (default yadif=mode=send_field:parity=tff): a filter whose
@@ -104,9 +109,14 @@ open(sys.argv[2], 'w').write(''.join('%d\n' % c for c in lost)); print('lost uni
 PY
   LOST="$D/lost_counters.txt"
 else echo "no sidecar beside the capture: single-slot holds are off"; fi
+FULL=${PLAIN_RENDER_FULL_RASTER:-0}; ROWS=480; FS_FULL=0
+case "$FULL" in 0) ;; 1) ROWS=526; FS_FULL=1
+  { [ -n "${PLAIN_RENDER_FILTER:-}" ] || [ -n "${PLAIN_RENDER_FIRST_LINE:-}" ]; } && { echo "REFUSE: PLAIN_RENDER_FULL_RASTER=1 takes no PLAIN_RENDER_FILTER or PLAIN_RENDER_FIRST_LINE"; exit 2; };;
+  *) echo "REFUSE: PLAIN_RENDER_FULL_RASTER must be 0 or 1"; exit 2;; esac
 # The first picture line of each field, for the crop: PLAIN_RENDER_FIRST_LINE=F1,F2 (e.g. 21,284), or measured from the
 # capture's first 15 s of picture by measure_first_line.py (the engine's waveform top scan, searching from line 21).
-if [ -n "${PLAIN_RENDER_FIRST_LINE:-}" ]; then FL="$PLAIN_RENDER_FIRST_LINE"; echo "first picture line: $FL (PLAIN_RENDER_FIRST_LINE)"
+if [ "$FULL" = 1 ]; then FL=""; echo "full raster: 720x526, every row, no crop"
+elif [ -n "${PLAIN_RENDER_FIRST_LINE:-}" ]; then FL="$PLAIN_RENDER_FIRST_LINE"; echo "first picture line: $FL (PLAIN_RENDER_FIRST_LINE)"
 # A FIFO can be read once: measuring it would take its first 15 s from the replay, so its caller measures the capture
 # file it comes from and passes the result in PLAIN_RENDER_FIRST_LINE.
 elif [ -p "$SRC" ]; then echo "REFUSE: $SRC is a FIFO; measure the capture it comes from and pass PLAIN_RENDER_FIRST_LINE=F1,F2"; exit 2
@@ -123,11 +133,13 @@ if [ "$NOENC" = 1 ]; then
 else
 # relay.ended: made when the relay's process exits, however it exits (killed included), so audio_relay.py, waiting for the
 # relay's a0.json, can tell a relay still placing its first frame from one that never will
-{ python3 "$HERE/relay.py" "$D/v.fifo" "$D/timing.csv" "$LOST" 2>"$D/relay.log"; touch "$D/relay.ended"; } | ffmpeg -hide_banner -loglevel warning -nostdin \
-  -thread_queue_size 64 -f rawvideo -pix_fmt uyvy422 -s 720x480 -r 30000/1001 -i pipe:0 \
+# The picture's aperture: 704x480 from x=8, or the whole 720x526 raster centred on a 720x576 mid-grey frame.
+if [ "$FULL" = 1 ]; then APERTURE="pad=720:576:0:25:color=0x404040"; else APERTURE="crop=704:480:8:0"; fi
+{ RELAY_FRAME_ROWS=$ROWS python3 "$HERE/relay.py" "$D/v.fifo" "$D/timing.csv" "$LOST" 2>"$D/relay.log"; touch "$D/relay.ended"; } | ffmpeg -hide_banner -loglevel warning -nostdin \
+  -thread_queue_size 64 -f rawvideo -pix_fmt uyvy422 -s 720x$ROWS -r 30000/1001 -i pipe:0 \
   -thread_queue_size 4096 -f s24le -ar 48000 -ac 2 -i "$D/a.fifo" \
   -map 0:v -map 1:a \
-  -vf "setparams=field_mode=tff:range=tv:color_primaries=smpte170m:color_trc=smpte170m:colorspace=smpte170m,${PLAIN_RENDER_DEINTERLACE:-yadif=mode=send_field:parity=tff},crop=704:480:8:0,setsar=10/11" \
+  -vf "setparams=field_mode=tff:range=tv:color_primaries=smpte170m:color_trc=smpte170m:colorspace=smpte170m,${PLAIN_RENDER_DEINTERLACE:-yadif=mode=send_field:parity=tff},$APERTURE,setsar=10/11" \
   -c:v prores_videotoolbox -profile:v standard -c:a pcm_s24le -shortest -f mov -y "$PART" > "$D/ffmpeg.log" 2>&1 & PL=$!
 # Once ffmpeg reports its output failed, the watcher ends it, so the render fails at once: after a write to the share failed,
 # ffmpeg's next write can block for good, and everything behind it with it (2026-12-11: stuck 90 min, the job "running").
@@ -158,7 +170,7 @@ if [ -n "${PLAIN_RENDER_FILTER:-}" ]; then
   mkfifo "$D/vraw.fifo"; VDUMP="$D/vraw.fifo"; echo "picture filter: $PLAIN_RENDER_FILTER"
   { bash -c "$PLAIN_RENDER_FILTER" < "$D/vraw.fifo" > "$D/v.fifo" 2>"$D/filter.log"; echo $? > "$D/filter.rc"; } & FP=$!
 fi
-FS_FIRST_LINE="$FL" FS_REGISTRATION_OFF=1 FS_HRETIME=0 FS_SHOW_PARTIAL=${PLAIN_RENDER_SHOW_PARTIAL:-1} FS_REPAIR=${PLAIN_RENDER_REPAIR:-1} "$RP" "$RSRC" ${DLOG:+"$DLOG"} --offline --pool 32 ${PLAIN_RENDER_STALL_S:+--stall-s "$PLAIN_RENDER_STALL_S"} --dump-uyvy "$VDUMP" --dump-pcm "$D/a.s24" --dump-log "$D/timing.csv" > "$D/replay.log" 2>&1
+FS_FULL_RASTER=$FS_FULL FS_FIRST_LINE="$FL" FS_REGISTRATION_OFF=1 FS_HRETIME=0 FS_SHOW_PARTIAL=${PLAIN_RENDER_SHOW_PARTIAL:-1} FS_REPAIR=${PLAIN_RENDER_REPAIR:-1} "$RP" "$RSRC" ${DLOG:+"$DLOG"} --offline --pool 32 ${PLAIN_RENDER_STALL_S:+--stall-s "$PLAIN_RENDER_STALL_S"} --dump-uyvy "$VDUMP" --dump-pcm "$D/a.s24" --dump-log "$D/timing.csv" > "$D/replay.log" 2>&1
 RC=$?; touch "$D/replay.done"
 CRC=0; if [ -n "$CRP" ]; then wait $CRP; CRC=$(cat "$D/checked_read.rc" 2>/dev/null || echo 9); rm -f "$D/cap.fifo"; tail -1 "$D/checked_read.log"; fi
 # A replay that died before opening the filter's FIFO leaves the filter blocked opening it: the same release, then the
