@@ -76,7 +76,7 @@ make -C "$REPO/src/frameserver" -q frameserver_replay || { echo "REFUSE: $RP is 
 # macOS with "Code Signature Invalid" before it runs (2026-10-21). Read it in full first, then check its signature.
 cat "$RP" > /dev/null || { echo "REFUSE: could not read $RP"; exit 2; }
 codesign -v "$RP" 2>/dev/null || { echo "REFUSE: $RP fails its code-signature check"; exit 2; }
-rm -f "$D/v.fifo" "$D/a.fifo" "$D/cap.fifo" "$D/a.s24" "$D/timing.csv" "$D/replay.done" "$D/a0.json" "$D/schedule.json" "$D/relay.ended" "$D/audio.json" "$D/lost_counters.txt" "$D/checked_read.rc" "$D/vraw.fifo" "$D/filter.rc"
+rm -f "$D/v.fifo" "$D/a.fifo" "$D/cap.fifo" "$D/a.s24" "$D/timing.csv" "$D/replay.done" "$D/a0.json" "$D/schedule.json" "$D/encode_watch.log" "$D/relay.ended" "$D/audio.json" "$D/lost_counters.txt" "$D/checked_read.rc" "$D/vraw.fifo" "$D/filter.rc"
 mkfifo "$D/v.fifo" "$D/a.fifo"; date
 # Outputs are emptied in place, never deleted and recreated: JuiceMount (0.4) keeps a deleted file's write handle and its size
 # high-water mark per path, so a file recreated where one was deleted can receive writes into the deleted inode, or be reported at
@@ -129,6 +129,9 @@ else
   -map 0:v -map 1:a \
   -vf "setparams=field_mode=tff:range=tv:color_primaries=smpte170m:color_trc=smpte170m:colorspace=smpte170m,${PLAIN_RENDER_DEINTERLACE:-yadif=mode=send_field:parity=tff},crop=704:480:8:0,setsar=10/11" \
   -c:v prores_videotoolbox -profile:v standard -c:a pcm_s24le -shortest -f mov -y "$PART" > "$D/ffmpeg.log" 2>&1 & PL=$!
+# Once ffmpeg reports its output failed, the watcher ends it, so the render fails at once: after a write to the share failed,
+# ffmpeg's next write can block for good, and everything behind it with it (2026-12-11: stuck 90 min, the job "running").
+python3 "$HERE/encode_watch.py" "$D/ffmpeg.log" $PL 2>"$D/encode_watch.log" & EWP=$!
 fi
 # The replay's input: the capture itself, or a FIFO fed by the checked reader. If the checked reader ends without opening the
 # FIFO (a setup error), the write end is opened once without blocking so the replay sees end of file instead of waiting forever.
@@ -170,13 +173,13 @@ except OSError: pass' "$D/vraw.fifo"
 python3 -c 'import os, sys
 try: os.close(os.open(sys.argv[1], os.O_WRONLY | os.O_NONBLOCK))
 except OSError: pass' "$D/v.fifo"
-wait $PL; FRC=$?
+wait $PL; FRC=$?; [ -n "${EWP:-}" ] && wait $EWP
 # An ffmpeg that ended early leaves the audio relay blocked on its FIFO: open the read end once without blocking, so it ends (fails).
 python3 -c 'import os, sys
 try: os.close(os.open(sys.argv[1], os.O_RDONLY | os.O_NONBLOCK))
 except OSError: pass' "$D/a.fifo"
 wait $AP; ARC=$?; rm -f "$D/v.fifo" "$D/a.fifo"; date
-echo "replay exit $RC, encode exit $FRC, audio exit $ARC${FP:+, filter exit $FLC}"; grep -E "video obs|published|audio|skipped|failed|put back|^repair:" "$D/replay.log"; cat "$D/relay.log" "$D/audio_relay.log"
+echo "replay exit $RC, encode exit $FRC, audio exit $ARC${FP:+, filter exit $FLC}"; grep -E "video obs|published|audio|skipped|failed|put back|^repair:" "$D/replay.log"; cat "$D/relay.log" "$D/audio_relay.log"; [ -f "$D/encode_watch.log" ] && cat "$D/encode_watch.log"
 if [ "$CRC" != 0 ]; then echo "CHECKED READ FAILED (exit $CRC): the capture was not proven intact; see $D/checked_read.log and $D/checked_read.json. Render not finished."; exit 1; fi
 if [ $RC -ne 0 ] || [ $FRC -ne 0 ] || [ $ARC -ne 0 ] || [ "$FLC" != 0 ]; then
   if [ "$NOENC" = 1 ]; then echo "FAILED (no encode): logs in $D"; else echo "RENDER FAILED: logs in $D, the unfinished render kept at $PART"; fi; exit 1; fi
