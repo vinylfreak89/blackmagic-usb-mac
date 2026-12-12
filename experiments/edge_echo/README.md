@@ -1388,7 +1388,8 @@ run to zero and is not to be read as the edge without echo (see Withdrawn).
 ## A second capture (2026-12-11 19-55-07): a ring that belongs to the programme
 
 Read: 48 single units spread over the capture, two 20-second stretches (text screens near 31 min, studio near
-37 min) and 6 seconds across the programme's end. No removal exists for it yet.
+37 min) and 6 seconds across the programme's end. Trial corrections only (2026-12-11): nothing built, one side-by-side
+clip of the text screen sent to the owner. The owner's aim: "the goal is primarily text clarity".
 
 - **What it is.** After a sharp rise the picture overshoots, dips to about 0.6 of the level it settles at, overshoots
   again (about 1.12) and settles by +20 samples: a ring of about 8 samples per cycle (1.65-1.9 MHz), two cycles
@@ -1403,10 +1404,25 @@ Read: 48 single units spread over the capture, two 20-second stretches (text scr
   it: nothing of the ring can show there.
 - **Not shown to be linear.** The border's shape, scaled to the level it rises to, changes with that level (overshoot
   1.5 at levels 40-90, 1.2 at 140-200), and bright text screens reach the capture's ceiling (253-255).
-- **Two fixed corrections tested, both failed their stated test** (fitted on the left border, checked on held-out
-  frames and levels): a few evenly spaced delayed copies (`ring_copies.py`: ripple after the border 0.108 to 0.088
-  and a worse edge); one resonant peak undone by a matching cut (`ring_peak.py`: 0.116 to 0.064 at levels 140-200,
-  the edge left slow, the fit at the end of its range, dark levels not fitted). The border may not be a clean step
-  into the fault (the programme's own border shape is unknown): not separated.
+- **Two fixed corrections tested first, both failed their stated test** (fitted on the left border, checked on
+  held-out frames and levels): a few evenly spaced delayed copies (`ring_copies.py`); one resonant peak undone by a
+  matching cut (`ring_peak.py`: about half the ripple, the edge left slow).
+- **What the fault is, as a frequency response** (`ring_eq.py`: the border's slope, two shots agree within 0.5 dB):
+  -2 dB around 0.8 MHz, +4.7 dB from 1.4 to 1.9 MHz, then a steep fall (-9 dB at 2.6, -18 at 2.8 MHz). The bulletin's
+  own edge through the same tape is flat within 2 dB to 2.6 MHz. So the "ring" is a peak below a sharp cut-off, not a
+  train of copies; nothing above about 2.5 MHz is left to bring back.
+- **Camera shots: an equaliser** (`ring_eq.py`: the opposite gain to 2.3 MHz, boost capped at 3 dB, minimum phase,
+  48 taps). Ripple after the border 0.112 to 0.043 on the shot it was designed on and 0.113 to 0.043 on another; the
+  dip goes from 0.63 to 0.91. Known answer (`ring_eq_ka.py`): a known fault is read back within 0.3 dB with noise of
+  14 codes. What is left is the cut-off's own ripple.
+- **The border's measure differs between shots** (dip 0.41-0.50 in one group of sampled units, 0.62-0.66 in another,
+  0.78-0.81 in a third) and is steady within a shot (20 s, the same numbers before and after a cut-away). Whether
+  the fault differs by source or each camera's border has its own shape is not separated.
+- **Text screens** have no usable border (the computer picture starts near sample 27 with a window frame). Their gauge
+  is the flat background after each text line's last character (`ring_tail.py`: a bright halo +0.25 at +4 and a
+  dark copy -0.28 at +8 of the stroke's depth). The camera equaliser, scaled, takes off only a fifth of that. Delayed
+  copies fitted on half the line ends (`ring_textfit.py`) take the other half from 0.126 to 0.050; their gain is a
+  7 dB cut from 1.2 to 1.9 MHz, the same kind of curve, a little stronger and lower. On the picture the doubled
+  characters go and the menu text reads. Fitted on one still screen only.
 - The text screens' characters are about 8 samples apart, the ring's own period.
 - `ring_cut.py` finds the programme's end by single-unit reads.
